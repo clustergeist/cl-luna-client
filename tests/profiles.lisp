@@ -38,6 +38,7 @@
     (dolist (entries '(nil ((:b)) ((:a) ("A")) ((:a :socket "/tmp/socket"))
                        ((:a :credential-source :ini)) ((:a :policy :read :policy :write))
                        ((:a :directory "relative")) ((:a :directory "/tmp/../x"))
+                       ((:a) (:unused :directory "/"))
                        ((:a :directory "/tmp/x") (:b :directory "/tmp/x/" :policy :admin))))
       (reject `(:auth (:mode :native :default-profile :a) :profiles ,entries))))
   (with-test-directory (directory)

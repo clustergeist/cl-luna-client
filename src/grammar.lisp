@@ -126,7 +126,7 @@
                 (and (> (length word) 2) (char= #\. (char word 1)) (digit-char-p (char word 2)))
                 (find #\Space word)))))
 
-(defun grammar-resolve (word node actions)
+(defun grammar-resolve (word node actions &optional preflight)
   "Return the action, explicit value (including empty strings), and whether short options can stack."
   (let* ((eq (position #\= word)) (prefix (subseq word 0 eq))
          (explicit (when eq (subseq word (1+ eq))))
@@ -137,6 +137,11 @@
         (when (equal prefix name) (return-from grammar-resolve (values action explicit nil)))
         (when (or (equal name short) (uiop:string-prefix-p prefix name))
           (push (cons name action) matches))))
+    ;; Unknown long options may name controllers. Validate their arity now,
+    ;; then resolve the names against the discovered actions after authorization.
+    (when (and preflight (not short) (> (length prefix) 2) (null matches))
+      (return-from grammar-resolve
+        (values (obj "controller" t "dest" "controller" "nargs" 1) explicit nil)))
     (when (cdr matches)
       (grammar-error node "ambiguous option"))
     (when matches
@@ -169,25 +174,22 @@
           do (push dest initialized)
              (if default (setf (gethash dest args) default) (remhash dest args))))
 
-(defun parse-cli (argv &key controllers check-operation (validate-files t))
-  "Parse ARGV (excluding program name). Return invocation or help/version, and requested policy.
-With CHECK-OPERATION, call it on the path and policy before controller discovery or file
-validation. A false return indicates an incomplete, non-executable prefix.
-Use RUN-CLI for enforcement, or pass the requested policy to EXECUTE when dispatching."
+(defun parse-cli-pass (argv controllers check-operation validate-files &optional preflight)
   (let ((words (items argv)) (args (obj)) path extras-p files requested-policy)
     (labels
         ((scan (node)
            (let* ((controller-source
                     (when (and controllers (grammar-controller-scope-p node))
                       (when check-operation
-                        ;; Static help does not need discovery, even with options before -h.
-                        (let ((offline (handler-case (parse-cli argv :validate-files nil)
-                                         (usage-error () nil))))
+                        ;; Validate the entire command before discovery. Only
+                        ;; controller names need to be resolved on the second pass.
+                        (let ((offline (parse-cli-pass argv nil nil nil t)))
                           (when (result-p offline)
-                            (return-from parse-cli (values offline requested-policy)))))
+                            (return-from parse-cli-pass (values offline requested-policy)))))
                       (when (or (null check-operation) (funcall check-operation (reverse path) requested-policy))
                         controllers)))
                   (actions (grammar-actions node controller-source))
+                  (pending-controllers (and preflight (grammar-controller-scope-p node)))
                   (positional (remove-if (lambda (a) (plusp (length (getv a "options")))) actions))
                   (children (getv node "children"))
                   (literal nil) (seen nil))
@@ -210,7 +212,7 @@ Use RUN-CLI for enforcement, or pass the requested policy to EXECUTE when dispat
                      (unless positional (setf extras-p t))
                     (setf literal t))
                    ((and (not literal) (grammar-option-p word))
-                    (multiple-value-bind (a explicit stack) (grammar-resolve word node actions)
+                    (multiple-value-bind (a explicit stack) (grammar-resolve word node actions pending-controllers)
                       (cond
                         ((null a) (setf extras-p t))
                         ((eql 0 (getv a "nargs"))
@@ -221,10 +223,10 @@ Use RUN-CLI for enforcement, or pass the requested policy to EXECUTE when dispat
                                               (grammar-diagnostic-label a)))
                              (push (concatenate 'string "-" explicit) words)))
                          (cond ((equal (getv a "action") "_HelpAction")
-                                 (return-from parse-cli (values (message-result (grammar-help node actions))
-                                                                requested-policy)))
+                                (return-from parse-cli-pass
+                                  (values (message-result (grammar-help node actions)) requested-policy)))
                           ((getv a "version")
-                           (return-from parse-cli (values (message-result (getv a "version")) requested-policy)))
+                                (return-from parse-cli-pass (values (message-result (getv a "version")) requested-policy)))
                            (t (store a nil))))
                         ((or explicit (and words (not (grammar-option-p (car words)))))
                          (store a (or explicit (pop words))))
@@ -254,6 +256,13 @@ Use RUN-CLI for enforcement, or pass the requested policy to EXECUTE when dispat
                   (make-invocation :path path :args args))
                 (message-result (getv *grammar* "help")))
             requested-policy)))
+
+(defun parse-cli (argv &key controllers check-operation (validate-files t))
+  "Parse ARGV (excluding program name). Return invocation or help/version, and requested policy.
+With CHECK-OPERATION, call it on the path and policy before controller discovery or file
+validation. A false return indicates an incomplete, non-executable prefix.
+Use RUN-CLI for enforcement, or pass the requested policy to EXECUTE when dispatching."
+  (parse-cli-pass argv controllers check-operation validate-files))
 
 (defun structured-arguments (operation)
   "Return fresh, offline grammar records in path order. Editor flags and their

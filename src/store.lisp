@@ -66,22 +66,29 @@
             (and found (not shared)))
         (error () nil)))))
 
-(defun private-home-group-p (fd stat)
-  (let* ((uid (sb-posix:geteuid))
-         (gid (sb-posix:stat-gid stat))
-         (user (sb-posix:getpwuid uid))
-         (group (sb-posix:getgrgid gid)))
-    (and user group (= uid (sb-posix:stat-uid stat))
-         (= gid (sb-posix:passwd-gid user))
-         (equal (sb-posix:passwd-name user) (sb-posix:group-name group))
-         (every (lambda (name) (equal name (sb-posix:passwd-name user)))
-                (sb-posix:group-mem group))
+(defun home-group-info (uid gid)
+  (let ((user (sb-posix:getpwuid uid)) (group (sb-posix:getgrgid gid)))
+    (when (and user group)
+      (values (sb-posix:passwd-name user) (sb-posix:passwd-gid user)
+              (sb-posix:group-name group) (sb-posix:group-mem group)
+              (sole-primary-user-p uid gid)))))
+
+(defun private-home-group-p (uid gid lookup)
+  ;; These are vetoes, not proof: NSS enumeration may be incomplete.
+  (multiple-value-bind (user primary group members sole) (funcall lookup uid gid)
+    (and user (= gid primary) (equal user group) sole
+         (every (lambda (name) (equal name user)) members))))
+
+(defun trusted-home-group-p (fd stat trusted-gid lookup)
+  (let ((uid (sb-posix:geteuid)) (gid (sb-posix:stat-gid stat)))
+    (and (= uid (sb-posix:stat-uid stat))
+         (equal trusted-gid (format nil "~D" gid))
          ;; With an extended ACL the group bits describe the ACL mask.
          (minusp (%fgetxattr fd "system.posix_acl_access" (sb-sys:int-sap 0) 0))
          (= (sb-alien:get-errno) sb-posix:enodata)
-         (sole-primary-user-p uid gid))))
+         (private-home-group-p uid gid lookup))))
 
-(defun check-directory (stat private tmp home-fd)
+(defun check-directory (stat private tmp home-fd trusted-gid lookup)
   (let ((mode (sb-posix:stat-mode stat)))
     (unless (and (sb-posix:s-isdir mode)
                  (cond (private
@@ -92,11 +99,31 @@
                        ((and tmp (logtest mode #o1000)))
                        (t (and (trusted-owner-p stat) (not (logtest mode #o002))
                                (or (not (logtest mode #o020))
-                                   (and home-fd (private-home-group-p home-fd stat)))))))
-      (usage-error (if private "Credential directory must be user-owned and mode 0700"
-                       "Unsafe Luna directory ancestor (ownership or permissions)")))))
+                                 (and home-fd (trusted-home-group-p home-fd stat trusted-gid lookup)))))))
+      (usage-error (cond (private "Credential directory must be user-owned and mode 0700")
+                         ((and home-fd (logtest mode #o020) (not (logtest mode #o002)))
+                          "Group-writable home: check private group and LUNA_TRUST_HOME_GID")
+                         (t "Unsafe Luna directory ancestor (ownership or permissions)"))))))
+
+(defun fd-path (fd &optional name)
+  (format nil "/proc/self/fd/~D~@[/~A~]" fd name))
+
+(defun create-private-directory (parent name)
+  ;; Never chmod on EEXIST. O_PATH pins even a mode-000 directory.
+  (cond ((zerop (%mkdirat parent name #o700))
+         (let ((fd (open-component parent name (logior +o-path+ sb-posix:o-directory))))
+           (unwind-protect
+                (progn
+                  (unless (= (sb-posix:geteuid) (sb-posix:stat-uid (sb-posix:fstat fd)))
+                    (usage-error "Unexpected Luna directory owner"))
+                  (sb-posix:chmod (fd-path fd) #o700))
+             (sb-posix:close fd))))
+        ((/= sb-posix:eexist (sb-alien:get-errno))
+         (usage-error "Cannot create private Luna directory"))))
 
 (defun walk-directory (components function &key private create
+                                            (trusted-gid (uiop:getenvp "LUNA_TRUST_HOME_GID"))
+                                            (group-info #'home-group-info)
                                             (home (or (uiop:getenvp "HOME") (user-homedir-pathname))))
   "Call FUNCTION on the last existing directory FD and any missing suffix."
   (handler-case
@@ -116,9 +143,7 @@
                        for next = (open-component fd part flags :optional t) do
                        (unless next
                          (unless create (return-from walk-directory (funcall function fd tail)))
-                         (when (and (minusp (%mkdirat fd part #o700))
-                                    (/= sb-posix:eexist (sb-alien:get-errno)))
-                           (usage-error "Cannot create private Luna directory"))
+                         (create-private-directory fd part)
                          (setf next (open-component fd part flags)))
                        (sb-posix:close fd)
                        (setf fd next)
@@ -128,15 +153,12 @@
                                               (and (eq tail (rest home-tail)) (equal part ".luna")))
                                           (and (eq components tail) (equal part "tmp")
                                                (= (sb-posix:stat-uid root) (sb-posix:stat-uid stat)))
-                                          (and (eq tail home-tail) fd)))))
+                                          (and (eq tail home-tail) fd) trusted-gid group-info))))
                (funcall function fd nil))
           (sb-posix:close fd)))
     (sb-posix:syscall-error () (usage-error "Cannot access Luna files securely"))))
 
-(defun fd-path (fd &optional name)
-  (format nil "/proc/self/fd/~D~@[/~A~]" fd name))
-
-(defun read-component (directory name private optional function)
+(defun read-component (directory name private optional function &key binary)
   ;; O_PATH pins even nonregular objects without opening devices or FIFOs.
   (let ((fd (open-component directory name +o-path+ :optional optional)))
     (when fd
@@ -150,7 +172,8 @@
                (usage-error "Unsafe Luna file ~A (type, ownership, links or permissions)" name))
              (with-open-stream (stream (sb-sys:make-fd-stream
                                         (sb-posix:open (fd-path fd) (logior sb-posix:o-rdonly +o-cloexec+))
-                                        :input t :element-type 'character :external-format :utf-8))
+                                       :input t :element-type (if binary '(unsigned-byte 8) 'character)
+                                       :external-format :utf-8))
                (funcall function stream)))
         (sb-posix:close fd)))))
 
@@ -185,19 +208,41 @@
        (when missing (usage-error "Missing credential directory. Log in first."))
        ;; flock is per open file description, so this serializes threads as
        ;; well as processes. Closing the directory releases the lock on unwind.
-       (loop while (minusp (%flock fd 2)) ; LOCK_EX
-             unless (= sb-posix:eintr (sb-alien:get-errno))
-               do (usage-error "Cannot lock Luna credential directory"))
+       (if *operation-deadline*
+           (loop do (check-operation-deadline)
+                    (when (zerop (%flock fd 6)) (return)) ; LOCK_EX | LOCK_NB
+                    (unless (member (sb-alien:get-errno) (list sb-posix:ewouldblock sb-posix:eintr))
+                      (usage-error "Cannot lock Luna credential directory"))
+                    (sleep (max 0 (min 1/20 (/ (- *operation-deadline* (get-internal-real-time))
+                                               internal-time-units-per-second)))))
+           ;; Interactive CLI calls have no deadline and wait for the holder.
+           (loop while (minusp (%flock fd 2)) ; LOCK_EX
+                 unless (= sb-posix:eintr (sb-alien:get-errno))
+                   do (usage-error "Cannot lock Luna credential directory")))
        (unless (equal (directory-key fd nil) (store-identity directory))
          (usage-error "Credential directory changed while waiting for lock"))
        (let ((identities (mapcar #'store-identity *configured-stores*)))
          (unless (= (length identities) (length (remove-duplicates identities :test #'equal)))
            (usage-error "Profiles cannot share a credential directory")))
+       (check-operation-deadline)
        (let ((*store-fd* fd)) (funcall thunk)))
      :private t :create create)))
 
 (defun store-read (name)
   (read-component *store-fd* name t t #'uiop:slurp-stream-string))
+
+(defun store-read-cache (name max-bytes)
+  "Treat malformed cache data as absent, but propagate access and trust failures."
+  (read-component
+   *store-fd* name t t
+   (lambda (stream)
+     (let ((size (sb-posix:stat-size (sb-posix:fstat (sb-sys:fd-stream-fd stream)))))
+       (when (<= 1 size max-bytes)
+         (let ((bytes (make-array size :element-type '(unsigned-byte 8))))
+           (when (and (= size (read-sequence bytes stream)) (null (read-byte stream nil)))
+             (handler-case (sb-ext:octets-to-string bytes :external-format :utf-8)
+               (sb-int:character-decoding-error () nil)))))))
+   :binary t))
 
 (defun store-validate (name)
   (read-component *store-fd* name t t (constantly t)))
@@ -216,6 +261,7 @@
          (progn
            (with-open-stream (stream (sb-sys:make-fd-stream fd :output t :element-type 'character
                                                                :external-format :utf-8))
+             (sb-posix:fchmod fd #o600)
              (write-string string stream)
              (finish-output stream)
              (sb-posix:fsync fd))

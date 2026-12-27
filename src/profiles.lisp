@@ -49,6 +49,7 @@
 (defun checked-local-path (value &key directory)
   ;; Validate syntax only. Authorization precedes any probe of the target.
   (unless (and (stringp value) (uiop:string-prefix-p "/" value)
+               (not (equal value "/"))
                (every #'graphic-char-p value)
                (not (find #\\ value))
                (not (search "//" value))

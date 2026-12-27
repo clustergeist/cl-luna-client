@@ -313,11 +313,13 @@ Use ASCII names beginning with a letter or digit, followed by letters, digits, u
 
 Use Linux and SBCL with a local filesystem that supports file locking. Trust root and processes running as your Unix user, including Autolith when you use the Lode. They can read and change your credentials. Keep secrets out of ~luna.sexp~.
 
-Use regular files and real directories throughout the path, without symlinks. Use settings files and parent directories owned by you or root, with no group or other write access. This applies equally to explicit files. Your home directory may be group-writable (for example, 0775) if you own it, its group is your same-named primary group, and it has no extended access ACL. Luna checks for other group members using the system account database. On machines with incomplete directory service listings, confirm the group is private before using this exception.
+Use regular files and real directories throughout the path, without symlinks. Use settings files and parent directories owned by you or root, with no group or other write access. This applies equally to explicit files.
+
+For a group-writable home (such as 0775), verify that you own it and trust every process with access to its group. Check the numeric group ID with ~stat -c %g "$HOME"~. To opt in, set ~LUNA_TRUST_HOME_GID~ to that specific number in the environment before launching the CLI or Autolith. For example, for GID 1000 use ~export LUNA_TRUST_HOME_GID=1000~. Use this exception only for a private, same-named primary group with no extended access ACL on the home directory. Luna rejects other listed group members, but account listings can omit remote users and processes can retain old memberships.
 
 Keep =~/.luna/= and each credential directory private (0700) with credential files accessible only to you (0600 or 0400). For an existing store, add an absolute ~:directory~ to its profile. Choose a separate writable directory per profile, even if policies differ.
 
-Each configured profile has its own ~luna.ini~ and ~token~ under =~/.luna/profiles/<name>/= by default. The client locks the store during use and updates. It checks the cached token against ~token.meta~ for the HTTPS endpoint, CA trust and username. An incomplete or mismatched pair requires fresh authentication. Upstream Luna can replace ~token~ without updating this metadata. Avoid sharing a live cache between clients.
+Each configured profile has its own ~luna.ini~ and ~token~ under =~/.luna/profiles/<name>/= by default. The CLI waits for ongoing operations on the same store. Lode lock waits count against the operation deadline. Luna checks the cached token against ~token.meta~ for the HTTPS endpoint, CA trust and username. An incomplete, corrupt or mismatched pair requires fresh authentication. Upstream Luna can replace ~token~ without updating this metadata. Avoid sharing a live cache between clients.
 
 ** Migrating existing settings
 

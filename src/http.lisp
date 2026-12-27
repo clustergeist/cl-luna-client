@@ -395,20 +395,31 @@
 (defvar *profile-ca-path* nil)
 (defvar *profile-ca-digest* nil)
 
+(sb-alien:define-alien-routine ("memfd_create" %memfd-create) sb-alien:int
+  (name sb-alien:c-string) (flags sb-alien:unsigned-int))
+
+(defun call-with-ca-snapshot (stream thunk)
+  ;; A pinned inode survives renames but not in-place edits. Seal the exact
+  ;; PEM bytes we hash before exposing the descriptor path to curl.
+  (let* ((bytes (sb-ext:string-to-octets (uiop:slurp-stream-string stream) :external-format :utf-8))
+         (fd (if (zerop (length bytes)) (fail "Empty CA file")
+                 (%memfd-create "luna-ca" #x03)))) ; MFD_CLOEXEC | MFD_ALLOW_SEALING
+    (when (minusp fd) (fail "Cannot create CA snapshot"))
+    (with-open-stream (out (sb-sys:make-fd-stream fd :output t :element-type '(unsigned-byte 8)))
+      (write-sequence bytes out)
+      (finish-output out)
+      ;; F_ADD_SEALS: SEAL, SHRINK, GROW and WRITE.
+      (handler-case (sb-posix:fcntl fd 1033 #x0f)
+        (sb-posix:syscall-error () (fail "Cannot seal CA snapshot")))
+      (let ((*profile-ca-path* (format nil "/proc/~d/fd/~d" (sb-posix:getpid) fd))
+            (*profile-ca-digest* (sha256-hex bytes)))
+        (funcall thunk)))))
+
 (defun call-with-profile-trust (api thunk)
-  ;; Bind the token to the exact CA file contents used by curl, even across
-  ;; atomic replacement of the operator's PEM file.
   (let ((ca (nth-value 2 (profile-target api)))
         (*profile-ca-path* nil) (*profile-ca-digest* nil))
     (if ca
-        (call-with-settings-stream ca nil
-          (lambda (stream)
-            (setf *profile-ca-path* (format nil "/proc/~d/fd/~d" (sb-posix:getpid)
-                                            (sb-sys:fd-stream-fd stream)))
-            (let ((contents (uiop:read-file-string *profile-ca-path* :external-format :utf-8)))
-              (when (zerop (length contents)) (fail "Empty CA file"))
-              (setf *profile-ca-digest* (sha256-hex contents))
-              (funcall thunk))))
+        (call-with-settings-stream ca nil (lambda (stream) (call-with-ca-snapshot stream thunk)))
         (funcall thunk))))
 
 (defun http-settings (api)
@@ -444,6 +455,7 @@
     ;; Only the legacy, unauthenticated probe skips certificate checks.
     (http-exchange base (and verify (or *strict-http* (not probe) ca-file)) request token probe ca-file)))
 
+(defconstant +profile-token-limit+ 65536)
 (defun http-fetch-token (api)
   (let* ((request (make-request :method :post :path "/token" :timeout 20
                                 :body (obj "username" (getv api "USERNAME")
@@ -453,7 +465,9 @@
          (token (and (hash-table-p body) (getv body "token"))))
     (unless (and (= (response-status response) 201) (stringp token) (plusp (length token))
                  (every (lambda (c) (<= 33 (char-code c) 126)) token)
-                 (or (not *profile-store*) (> (or (http-jwt-expiry token) 0) (get-universal-time))))
+                 (or (not *profile-store*)
+                     (and (<= (length token) +profile-token-limit+)
+                          (> (or (http-jwt-expiry token) 0) (get-universal-time)))))
       (error 'daemon-error :status (response-status response)
              :message (format nil "Authentication failed (HTTP ~d)" (response-status response))))
     token))
@@ -467,10 +481,12 @@
   (store-delete "token"))
 
 (defun cached-profile-token (api)
-  (let ((token (store-read "token")) (binding (store-read "token.meta")))
-    (cond ((and token binding (equal binding (token-binding api token))
-                (> (or (http-jwt-expiry token) 0) (get-universal-time))) token)
-          ((or token binding) (drop-profile-token) nil))))
+  (let ((token (store-read-cache "token" +profile-token-limit+))
+        (binding (store-read-cache "token.meta" 64)))
+    (if (and token binding (equal binding (token-binding api token))
+             (> (or (http-jwt-expiry token) 0) (get-universal-time)))
+        token
+        (progn (drop-profile-token) nil))))
 
 (defun save-profile-token (api token &optional ini)
   ;; Readers hold the same lock. Metadata is the commit record: a crash
@@ -638,7 +654,14 @@
   (when *profile-store*
     (let ((ini (read-ini (personal-ini))))
       (when ini
-        (setf (gethash "API" ini) (profile-target-options (getv ini "API")))
+        ;; Local logout must work even if the target needs repair. Preserve
+        ;; only target fields, without silently upgrading insecure settings.
+        (let ((api (or (getv ini "API") (fail "Missing Luna API section")))
+              (target (obj)))
+          (require-native-authentication api)
+          (dolist (key '("ENDPOINT" "PROTOCOL" "VERIFY_CERTIFICATE" "CA_FILE"))
+            (when (getv api key) (setf (gethash key target) (getv api key))))
+          (setf (gethash "API" ini) target))
         (store-write "luna.ini" (http-ini-string ini)))
       (drop-profile-token)
       (return-from logout (message-result "Removed profile credentials and token cache."))))
