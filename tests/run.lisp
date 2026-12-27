@@ -4,7 +4,7 @@
   (let ((suites '(test-core test-json test-http test-diagnostics test-grammar test-tables
                   test-documents test-mounts test-records test-jobs test-identity test-secrets
                   test-hardware test-nodes test-images test-network test-completion
-                  test-broker-client
+                  test-store test-profiles
                   test-coverage test-operations test-policy test-cli-policy test-oracle)))
     (dolist (suite suites)
       (format t "~&Running ~A~%" suite)

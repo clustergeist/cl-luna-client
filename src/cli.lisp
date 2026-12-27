@@ -44,80 +44,87 @@
             (t (message-result (format nil "Kindly choose from [~{'~A'~^, ~}]."
                                        (cli-action-order family children))))))))
 
-(defun cli-profile-options (argv)
-  "Consume profile selectors before the normal Luna grammar, without probing credentials."
-  (let ((words (items argv)) file name)
-    (loop for option = (first words)
-          while (member option '("--profile-file" "--profile") :test #'equal) do
-      (pop words)
-      (let ((value (pop words)))
-        (unless (and (plusp (length value)) (not (uiop:string-prefix-p "-" value)))
-          (usage-error "Expected a value for ~A" option))
-        (if (equal option "--profile-file")
-            (if file (usage-error "Duplicate --profile-file") (setf file value))
-            (if name (usage-error "Duplicate --profile") (setf name value)))))
-    ;; A misplaced selector must fail before dynamic controller discovery.
-    (loop for word in words until (equal word "--")
-          when (member (subseq word 0 (position #\= word)) '("--profile" "--profile-file") :test #'equal)
-            do (usage-error "Use --profile-file FILE or --profile NAME before all other options"))
-    (values words
-            (when (or file name)
-              (let ((config (load-settings (or file (merge-pathnames ".config/luna/luna.sexp"
-                                                                      (user-homedir-pathname))))))
-                (or (lookup-profile (or name (settings-profile config)) config)
-                    (usage-error "Unknown Luna profile")))))))
+(defvar *cli-settings-file* nil
+  "Override the implicit settings pathname for isolated CLI tests.")
 
-(defun run-cli-command (argv profile client validate)
-  (when (and client profile) (usage-error "Cannot combine a supplied client and a profile"))
-  (let* ((*diagnostic-level* nil) (connection client) effective descriptor
-         (broker (and profile (eq :broker (profile-credential-source profile))))
-         (*read-display-preferences* (and (not broker) *read-display-preferences*))
-         (directory (and profile (profile-directory profile)))
-         (*strict-http* (or *strict-http* (not (null profile))))
-         (*personal-directory* (or directory *personal-directory*))
-         (*controller-directory* (unless directory *controller-directory*)))
-    (labels ((check-operation (path requested)
-               (setf effective (if profile (narrow-policy (profile-policy profile) requested)
-                                    (cli-effective-policy client requested))
+(defun cli-profile-options (argv client)
+  (multiple-value-bind (words file name) (split-cli-profile-options argv)
+    (when (and client (or file name))
+      (usage-error "Cannot combine a supplied client and profile selectors"))
+    (let ((config (unless client
+                    (load-settings (or file *cli-settings-file*
+                                       (merge-pathnames ".config/luna/luna.sexp"
+                                                        (uiop:ensure-directory-pathname
+                                                         (or (uiop:getenvp "HOME") (user-homedir-pathname)))))
+                                   :optional (not (or file name))))))
+      (values words (when config
+                      (or (lookup-profile (or name (settings-profile config)) config)
+                          (usage-error "Unknown Luna profile")))))))
+
+(defun cli-profile-help (profile client policy)
+  (format t "~&~%Profile selectors (place first, before --policy):
+  --profile-file FILE   Use FILE instead of ~~/.config/luna/luna.sexp.
+  --profile NAME        Override the file's default profile.
+Without selectors, use the default profile if the file exists, otherwise
+use native Luna discovery. Configured profiles require verified HTTPS.
+Use --policy to lower a configured ceiling. Login and logout require admin.
+Run with --help after selectors to check the selection without connecting.~%")
+  (cond (profile (format t "~&Authentication: native, profile: ~A" (profile-name profile)))
+        (client (format t "~&Supplied client"))
+        (t (format t "~&Native Luna discovery")))
+  (format t ", effective policy: ~(~A~)~%" policy))
+
+(defun run-cli-command (argv profile client validate &optional store-open)
+  (let ((*diagnostic-level* nil) (connection client) effective descriptor
+        (*read-display-preferences* (and (not client) *read-display-preferences*)))
+    (labels ((policy (requested)
+               (if profile (narrow-policy (profile-policy profile) requested)
+                   (cli-effective-policy client requested)))
+             (check-operation (path requested)
+               (setf effective (policy requested)
                      descriptor (unless (cli-prefix-children path)
                                   (authorize-operation path effective))))
              (connect ()
                (or connection
-                   (setf connection (if broker
-                                       (broker-client profile :progress #'cli-progress)
-                                       (http-client :policy effective :progress #'cli-progress)))))
+                   (setf connection (http-client :policy effective :progress #'cli-progress))))
              (controllers ()
+               ;; These two commands need authorized discovery during parsing.
+               ;; Finish parsing and dispatch under the same store lock.
+               (when (and profile (not store-open))
+                 (return-from run-cli-command
+                   (call-with-configured-profile
+                    profile (lambda () (run-cli-command argv profile client validate t)))))
                (handler-case (controller-names (connect))
-                 (luna-error (e) (when (eql 500 (error-status e)) (error e)) nil))))
-      (let ((inv (parse-cli argv :controllers #'controllers :check-operation #'check-operation)))
+                 (luna-error (e) (when (or profile (eql 500 (error-status e))) (error e)) nil)))
+             (dispatch (inv local)
+               (unless (or client profile) (log-invocation inv))
+               (if local
+                   (setf connection (make-client :policy effective))
+                   (progn (connect) (when validate (validate-daemon connection))))
+               (render-result (execute connection inv :policy effective))))
+      (multiple-value-bind (inv requested)
+          (parse-cli argv :controllers #'controllers :check-operation #'check-operation)
         (cond
           ((result-p inv)
            (render-result inv)
            (when (equal (result-message inv) (getv *grammar* "help"))
-             (format t "~&~%Profile selectors (place first, before --policy):
-  --profile-file FILE   Read luna.sexp settings and use the configured default profile.
-  --profile NAME        Select a profile from FILE or ~~/.config/luna/luna.sexp.
-  Without either option, use native INI credentials. INI profiles default to
-  write. Broker profiles default to admin. Luna enforces permissions.
-  --policy can lower a profile's ceiling, never raise it.~%")))
+             (cli-profile-help profile client (policy requested))))
           ((null descriptor) (render-result (cli-prefix inv)))
           (t
-           (unless client (log-invocation inv))
-           (if (member (operation-path descriptor) '(("access" "login") ("access" "logout")) :test #'equal)
-               (progn
-                 (when broker (fail "Use luna-brokerctl to unlock or lock a profile"))
-                 ;; These operations manage local credentials without an existing connection.
-                 (unless connection (setf connection (make-client :policy effective))))
-               (progn
-                 (connect)
-                 (when (and validate (not broker)) (validate-daemon connection))))
-           (render-result (execute connection inv :policy effective))))
+           (let* ((path (operation-path descriptor))
+                  (login (equal path '("access" "login")))
+                  (local (or login (equal path '("access" "logout")))))
+             (when (and local client)
+               (usage-error "Login and logout require a credential store, not a supplied client"))
+             (if (and profile (not store-open))
+                 (call-with-configured-profile profile (lambda () (dispatch inv local)) :create login)
+                 (dispatch inv local)))))
         0))))
 
 (defun run-cli (argv &key client (validate t))
   "Run an argv list (excluding program name). Return exit status, never terminate the caller."
   (handler-case
-      (multiple-value-bind (words profile) (cli-profile-options argv)
+      (multiple-value-bind (words profile) (cli-profile-options argv client)
         (run-cli-command words profile client validate))
     (usage-error (e) (format *error-output* "~A~&" e) 2)
     (luna-error (e)

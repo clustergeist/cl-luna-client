@@ -6,6 +6,8 @@
   (:report (lambda (c stream) (write-string (error-message c) stream))))
 
 (define-condition usage-error (luna-error) ())
+(define-condition broker-authentication-not-implemented (usage-error) ()
+  (:default-initargs :message "Broker authentication is not implemented in this client."))
 (define-condition daemon-error (luna-error) ())
 (define-condition transport-error (luna-error) ())
 

@@ -22,13 +22,14 @@
 (defvar *settings-lock* (sb-thread:make-mutex :name "Luna configuration"))
 
 (defun settings ()
-  (or *settings* (settings-error "Luna lode is inactive.")))
+  (sb-thread:with-mutex (*settings-lock*)
+    (or *settings* (settings-error "Luna lode is inactive."))))
 
-(defun find-profile (name)
+(defun find-profile (name &optional (config (settings)))
   "Resolve an explicit tool profile against one validated snapshot."
-  (or (lookup-profile name (settings)) (settings-error "Unknown Luna profile.")))
+  (or (lookup-profile (public-name name) config) (settings-error "Unknown Luna profile.")))
 
 (defun reload-settings ()
   ;; Publish only after validation. A missing file on reload is not a reset.
   (sb-thread:with-mutex (*settings-lock*)
-    (setf *settings* (load-settings *settings-file* :optional (null *settings*)))))
+    (setf *settings* (load-settings *settings-file*))))

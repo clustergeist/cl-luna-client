@@ -23,7 +23,7 @@
            "fields" (when (and (not data) (result-fields result)) (json (result-fields result)))
            "rows" (when (and (not data) (result-rows result)) (json (result-rows result)))))))
 
-(defun operation-report (op thunk &key profile (seconds 600))
+(defun operation-report (op thunk &key profile generation (seconds 600))
   "Encode an authorized operation's sanitized result and typed job events as JSON."
   (let* ((info (operation-info op)) (rows nil) (failed nil) (succeeded nil)
          (*operation-deadline* (+ (get-internal-real-time) (* seconds internal-time-units-per-second)))
@@ -38,6 +38,7 @@
                      (cond ((equal status "FAILED") (setf failed t))
                            ((not (equal status "SKIPPED")) (setf succeeded t))))))))
     (setf (gethash "profile" info) profile)
+    (when generation (setf (gethash "generation" info) generation))
     (labels ((report (status &optional detail)
                (setf (gethash "status" info) status)
                (when detail (setf (gethash "detail" info) detail))

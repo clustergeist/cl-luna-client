@@ -1,4 +1,4 @@
-;;; Run by tests/check-host.sh, once per fresh process. The 0.78 release
+;;; Run by tests/check-host.sh, once per fresh process. The release
 ;;; bootstrap resets ASDF's source registry when loading locked dependencies.
 (require :asdf)
 (pushnew ".qlot" asdf::*default-source-registry-exclusions* :test #'equal)
@@ -45,16 +45,21 @@
 
 (defun check-install ()
   (assert (null (lode-state *host-config* "luna")))
-  (let* ((checkout (make-instance 'lode-checkout :directory *export*))
-         (manifest (lode-preflight *host-config* checkout "luna")))
-    (assert (equal "luna" (getf (rest manifest) :name)))
-    (assert (equal '("tool") (getf (rest manifest) :capabilities))))
-  ;; Invalid host settings must not affect the isolated verification worker.
-  (run-operation "install")
-  (assert (eq :enabled (lode-state *host-config* "luna")))
+  ;; Older releases install through a preflight worker before activation.
+  ;; Recent hosts activate newly declared systems directly during startup.
+  (when (fboundp 'lode-preflight)
+    (let* ((checkout (make-instance 'lode-checkout :directory *export*))
+           (manifest (lode-preflight *host-config* checkout "luna")))
+      (assert (equal "luna" (getf (rest manifest) :name)))
+      (assert (equal '("tool") (getf (rest manifest) :capabilities))))
+    (run-operation "install")
+    (assert (eq :enabled (lode-state *host-config* "luna"))))
   (multiple-value-bind (runs failures) (lode-startup *host-config* :registry *host-registry*)
     (assert (and (null runs) (= 1 (length failures))))
-    (assert (eq :failed (autolith-manager:run-status (lode-run-for "luna")))))
+    (let ((run (lode-run-for "luna")))
+      (assert (and run (eq :failed (autolith-manager:run-status run))) () "~A" failures)
+      (assert (typep (autolith-manager:run-entry-error run)
+                     (find-symbol "BROKER-AUTHENTICATION-NOT-IMPLEMENTED" :luna)))))
   (check-registrations nil))
 
 (user-init-load *host-config*)
@@ -117,7 +122,8 @@
     (assert (= 233 (loop for family in *families*
                          do (assert (search (format nil "`luna.~A`" family) info))
                          sum (check-help family)))))
-  (let ((result (call-family "control" "help" :false "profile" "offline" "operation" "power on")))
+  (let ((result (call-family "control" "help" :false "profile" "offline" "operation" "power on"
+                             "generation" (luna::settings-generation (luna-lode::settings)))))
     (assert (equal "denied" (luna:getv result "status")) ()
             "False decoded as ~S. Denial response: ~S" (json-decode "false") (luna:encode-json result))))
 

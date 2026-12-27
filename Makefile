@@ -27,10 +27,6 @@ LODE_LOAD = $(LOAD) --eval '(asdf:initialize-source-registry `(:source-registry 
 check-lode:
 	$(LODE_LOAD) --eval '(asdf:test-system "luna-lode-tests")'
 
-.PHONY: check-running-broker
-check-running-broker:
-	$(LODE_LOAD) --eval '(asdf:load-system "luna-lode-tests")' --eval '(luna-lode::test-running-broker)'
-
 check-host:
 	bash tests/check-host.sh
 

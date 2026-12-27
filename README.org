@@ -8,7 +8,7 @@ Choose one interface:
 - *Common Lisp*: get the source under Standalone installation, then skip the executable build and go to Common Lisp.
 - *[[https://github.com/lambda-symbolics/autolith][Autolith]]*: skip standalone installation. Follow Autolith Lode to add Luna tools to the agent.
 
-Use the separate ~clustergeist-broker~ project to delegate a Luna account to the CLI or Lode without handing over its password or token. For service installation and administration, see ~../clustergeist-broker/README.org~ in a sibling checkout.
+Use native Luna credentials for live requests. If you already use ~luna.sexp~, review [[*Migrating existing settings][Migrating existing settings]] before running commands. *Even a bare CLI command now uses the configured default profile.*
 
 * Version support
 
@@ -57,39 +57,29 @@ source "$HOME/.local/luna-cl/share/bash-completion/completions/luna"
 
 ** Connect to a controller
 
-If your administrator gave you a broker profile and socket path, skip native login and go to [[*Policies and profiles][Policies and profiles]].
+Run ~luna --help~ to check the selected profile and policy offline. If you already have working credentials for the intended account, go to [[*Inspect nodes][Inspect nodes]].
 
-Run ~luna~ from any directory. If you already have working Luna credentials, start with the read-only commands below. For ordinary requests the client prefers a readable =~/.luna/luna.ini= and its =~/.luna/token= cache. Otherwise it uses ~/trinity/local/luna/cli/config/luna.ini~ and the adjacent ~token.txt~.
+For a new connection, install curl 7.83 or newer at ~/usr/bin/curl~. Get the controller's certificate hostname, port and your Luna username from your administrator. For a private certificate authority (CA), obtain the CA certificate in PEM format, verify its fingerprint independently and save it at an absolute path protected from untrusted writes.
 
-For a first login from a workstation, ask your administrator for the controller hostname and port, your Luna username and the issuing CA certificate in PEM format. Verify its fingerprint independently. Save it at an absolute path protected against untrusted writes.
+Save this form in =~/.config/luna/luna.sexp=, creating the directory if needed. Use ~homelab~ or substitute your own profile name in both places. Login and logout require an ~:admin~ policy even for a read-only Luna account.
 
-Create a private directory and file for a new configuration. If you already have a file, edit its ~[API]~ section instead.
-
-#+begin_src sh
-install -d -m 700 "$HOME/.luna"
-touch "$HOME/.luna/luna.ini"
-chmod 600 "$HOME/.luna/luna.ini"
+#+begin_src lisp
+(:auth (:mode :native :default-profile "homelab")
+ :profiles ((:homelab :policy :admin)))
 #+end_src
 
-Put this in =~/.luna/luna.ini=, replacing the endpoint and CA path. Use the hostname on the server certificate.
-
-#+begin_example
-[API]
-ENDPOINT = luna.example.org:7050
-PROTOCOL = https
-VERIFY_CERTIFICATE = yes
-CA_FILE = /home/alice/.luna/cluster-ca.crt
-#+end_example
-
-*Keep the CA file setting for this login.* With ~CA_FILE~, native login uses the personal endpoint and TLS settings and verifies the server even for the initial version check. Without it, login uses controller settings instead and defaults to verification off if those settings are absent. The native version check skips verification without a CA file.
-
-Replace ~alice~ with your Luna username and enter the password at the prompt. Luna strips double quotes from passwords, so the client rejects passwords containing them. Use the ~admin~ policy for local credential management, even for a read-only Luna account.
+Check the selected profile and policy, then log in. Replace ~alice~ with your Luna username:
 
 #+begin_src sh
-luna --policy admin access login alice
+luna --profile homelab --help
+luna --profile homelab access login alice
 #+end_src
 
-Login clears the old token cache before authenticating. On success it replaces the personal ~[API]~ section, including the password in plain text. To remove both personal files, run ~luna --policy admin access logout~. Recreate the settings before logging in again.
+For a new profile, enter the endpoint as ~luna.example.org:7050~ using your controller's hostname and port. Enter the absolute CA path or leave it blank for system trust. Enter your password at the prompt. Configured profiles require verified HTTPS. Fix malformed or insecure settings in an existing INI before logging in.
+
+On success, check =~/.luna/profiles/homelab/luna.ini=. *This file contains your password in plain text.* Keep the directory private (0700) and its files readable and writable only by you (0600). A failed authentication preserves the old cache. To remove credentials but keep the endpoint and CA for your next login, run ~luna --profile homelab access logout~.
+
+After login, lower ~:policy~ to ~:read~ for inventory. Restore ~:admin~ only when needed.
 
 ** Inspect nodes
 
@@ -127,34 +117,22 @@ Even in raw mode, the client omits credentials, secret contents and profile file
 |------+---------|
 |    0 | Normal completion, including help |
 |    1 | Operation, policy, connection or file error, or interruption |
-|    2 | Command usage error |
+|    2 | Command usage or settings error, including unsupported broker authentication |
 
 ** Policies and profiles
 
 Put ~--policy~ before the command family. Use ~read~ for observation, ~write~ for ordinary edits and ~admin~ for deletion, provisioning, power changes, account management and mixed operations such as ~node change~ that can affect provisioning. Luna enforces account permissions independently.
 
-With native credentials, the default is ~write~. When you select a profile, its ~:policy~ sets both the default and the highest policy you can request. If you omit ~:policy~, the default is ~:write~ for INI profiles and ~:admin~ for broker profiles.
-
-For broker access, save this form in =~/.config/luna/luna.sexp=, replacing ~lab~ in both places and using the socket path from your administrator:
-
-#+begin_src lisp
-(:profile :lab
- :profiles ((:lab :credential-source :broker :socket "/run/luna-alice/broker.sock"
-             :policy :read)))
-#+end_src
-
-Once the administrator unlocks the profile, check the Luna account and list nodes as your usual Unix user:
+The default policy is ~write~. A profile's ~:policy~ sets both the default and the ceiling. You can request less access with ~--policy~. Before making changes, check the profile and policy in help, the endpoint in its ~luna.ini~ and the account reported by ~whoami~:
 
 #+begin_src sh
-luna --profile lab --policy read access whoami
-luna --profile lab --policy read node list
+luna --profile homelab --help
+luna --profile homelab --policy read access whoami
 #+end_src
 
-Check that the reported Luna account matches the one your administrator assigned. If the profile is locked, ask your administrator to unlock it with ~luna-brokerctl~.
+Put selectors before ~--policy~ and the command. Choose a file with ~--profile-file FILE~ (default =~/.config/luna/luna.sexp=) and override its default with ~--profile NAME~. Only declared profiles are available. Help and Bash completion work offline.
 
-Put ~--profile NAME~ or ~--profile-file FILE~ before ~--policy~ on every broker request. With just ~--profile-file FILE~, you use the default profile in that file. With neither selector, you use native credentials even if ~luna.sexp~ exists.
-
-Use the same CLI options with broker and INI profiles. The broker removes known private fields before returning data to the client. Avoid in-place edits of private documents through the broker: saving a filtered copy can discard hidden fields. After a lost reply, check the operation state before retrying, even for GET.
+The CLI uses Luna's original discovery rules only if you omit both selectors and the default settings file is absent. For ordinary requests it prefers a readable =~/.luna/luna.ini= and adjacent ~token~, otherwise ~/trinity/local/luna/cli/config/luna.ini~ and ~token.txt~. An inaccessible or invalid settings file is an error. Configured profiles never fall back to personal or controller credentials.
 
 * Common Lisp
 
@@ -206,7 +184,7 @@ Expect names from your cluster in place of the sample. Use the first value of ~l
 
 * Autolith Lode
 
-A Lode is an Autolith extension. Install [[https://github.com/lambda-symbolics/autolith/blob/master/docs/guide.org][Autolith]] on Linux (host tests cover 0.78.0 and 0.78.1). Ask your administrator for a ~clustergeist-broker~ profile and socket path. You do not need the standalone CLI.
+A Lode is an Autolith extension. Install [[https://github.com/lambda-symbolics/autolith/blob/master/docs/guide.org][Autolith]] on Linux and curl 7.83 or newer. Use a read-only Luna account for inventory.
 
 ** Install from GitHub or a local checkout
 
@@ -229,46 +207,60 @@ For a local checkout, adjust the directory relative to your home:
                                                          (user-homedir-pathname)))))
 #+end_src
 
-Restart Autolith and run ~(lode.install :system "luna")~ at its prompt.
-
 ** Configure a read-only connection
 
-Save one data form in ~luna.sexp~ next to the global ~init.lisp~. Replace ~east~ in both places with the broker profile name and use the socket path from your administrator. Ask the administrator to unlock the profile before your first live request.
+*Before restarting Autolith*, save the required ~luna.sexp~ beside your global ~init.lisp~. Use ~east~ or replace it in both places with your profile name:
 
 #+begin_src lisp
-(:mode :read :profile :east
- :profiles ((:east :credential-source :broker :socket "/run/luna-alice/broker.sock"
-             :policy :read)))
+(:auth (:mode :native :default-profile "east")
+ :mode :read
+ :profiles ((:east :policy :read)))
 #+end_src
 
-** Activate and verify
+Prepare =~/.luna/profiles/east/luna.ini= locally. Use a private directory (0700) and file (0600). If you logged in to the same profile with the CLI, reuse that file. Otherwise enter the values from your administrator directly in the file, never in a conversation. Install curl at ~/usr/bin/curl~. Use the certificate hostname and an independently verified CA file, or omit ~CA_FILE~ for system trust:
 
-At the Autolith prompt run:
+#+begin_example
+[API]
+ENDPOINT = luna.example.org:7050
+PROTOCOL = https
+VERIFY_CERTIFICATE = yes
+CA_FILE = /home/alice/.luna/cluster-ca.crt
+USERNAME = alice
+PASSWORD = <your Luna password>
+#+end_example
+
+Settings validation does not test credentials. Verify the account on your first live request.
+
+** Restart and verify
+
+Restart Autolith. Newly declared Lodes install and activate at startup. If startup failed because settings were missing, save ~luna.sexp~ and retry with ~(lode.install :system "luna")~ at the Autolith prompt.
+
+Check the installation and profile:
 
 #+begin_src lisp
-(lode.activate :system "luna")
 (lode.info :system "luna")
 (luna-status)
 #+end_src
 
-Check that ~luna~ is active and ~east~ is selected. Ask Autolith to list the nodes on profile ~east~ without making changes. The following examples show tool names followed by JSON arguments. The first two requests work offline:
+Check for native authentication, profile ~east~, read intent and a read-only policy. For live requests, supply both the profile and the configuration generation from current status or context. Replace ~1~ below with that generation. The first two requests are offline help:
 
 #+begin_example
 luna.node {"help":true}
 luna.node {"operation":"show","help":true}
-luna.node {"operation":"list","profile":"east"}
-luna.node {"operation":"show","profile":"east","args":"{\"name\":\"node001\"}"}
+luna.access {"operation":"whoami","profile":"east","generation":1}
+luna.node {"operation":"list","profile":"east","generation":1}
+luna.node {"operation":"show","profile":"east","generation":1,"args":"{\"name\":\"node001\"}"}
 #+end_example
 
-Use one tool per command family. Put the rest of the command path in ~operation~. Always supply the connection ~profile~ for execution. For ~args~, encode a JSON object as a string using the names and types from help. Replace ~node001~ with a name from the list.
+Use one tool per command family. Put the rest of the command path in ~operation~. For ~args~, encode a JSON object as a string using the names and types from help. Replace ~node001~ with a name from the list.
 
 Check ~status~ in the reply. Read ~result~ for ~ok~, correct arguments for ~invalid~ or ~input-required~, and check permissions for ~denied~. For ~failed~, ~partial~ or ~unknown~, inspect ~http~, ~request_id~ and per-node ~outcomes~ when available. Verify target state before retrying a change.
 
 ** Manage profiles and permissions
 
-Without settings, the default is ~:native~ (the usual Luna files). To keep credentials out of Autolith, configure only broker profiles and keep Luna credential files inaccessible to its Unix user. An explicit ~:profiles~ list replaces the default. Include the selected profile in the list. All configured profiles are selectable. The default mode ~:read~ expresses intent. Set ~:policy~ to enforce a client limit: ~:read~, ~:write~ (INI default) or ~:admin~ (broker default). Any process with the authorized UID and socket access can use the full permissions of unlocked accounts. Use a read-only Luna account for inventory.
+Use ~(luna-profile :east)~ and ~(luna-mode :read)~ to set conversation preferences. Omit the argument to inspect a preference or pass ~:reset~ to use the configured default. A child inherits a snapshot of its parent's preferences. The tool's explicit profile determines the target. All listed profiles are selectable.
 
-Run ~(luna-reload)~ after editing settings. Invalid settings leave the previous configuration in effect. Use ~(luna-profile :east)~ and ~(luna-mode :read)~ for conversation preferences. Omit the argument to inspect a preference or pass ~:reset~ to use the default.
+Run ~(luna-reload)~ after editing settings. If validation fails, check the error and use ~(luna-status)~ to see the previous configuration, which is still active. After a successful reload, refresh the request context even if the name is unchanged. Requests already in progress finish with their original settings.
 
 After source updates run ~(lode.reload :system "luna")~. To disable the Lode run ~(lode.deactivate :system "luna")~. To remove it, then run ~(lode.uninstall :system "luna")~, remove the declaration from ~init.lisp~ and restart. Manage local settings and credentials separately.
 
@@ -293,30 +285,51 @@ Both client constructors default to ~:policy :write~. Named operations and ~luna
 
 Load ~:cl-luna-client/cli~ for ~luna:parse-cli~, ~luna:render-result~ and ~luna:run-cli~. In this checkout the ASDF system ~luna~ is the Lode. For a standalone archive with ~luna~, ~luna/cli~ and ~luna/tests~ aliases, run ~make standalone~ and extract ~build/cl-luna-client.tar~ into a separate ASDF registry.
 
+With an explicit ~:client~ argument to ~luna:run-cli~, omit profile selectors. The call uses that client instead of loading ambient settings. Use the CLI without an injected client to log in or out.
+
 ** Multiple profiles
 
-For multiple connections, use this form in =~/.config/luna/luna.sexp= for the CLI. Substitute your socket and directory paths. For Autolith, use just the broker entries in ~luna.sexp~ beside the global ~init.lisp~.
+Choose one authentication mode per ~luna.sexp~. Supply both ~:mode~ and ~:default-profile~ inside ~:auth~. Without ~:profiles~, only the named default is available. For example:
 
 #+begin_src lisp
-(:profile :lab
- :profiles ((:lab :credential-source :broker :socket "/run/luna-alice/broker.sock")
-            (:west :credential-source :broker :socket "/run/luna-alice/broker.sock")
-            (:office :credential-source :ini :directory "/home/alice/.config/luna/office/")))
+(:auth (:mode :native :default-profile "homelab")
+ :mode :read)
 #+end_src
 
-Select one source per profile. The default is ~:ini~, using the profile's files and token cache. For ~:broker~, specify the socket and a profile name matching the broker configuration. Optionally add ~:policy~ for a lower client ceiling. A locked or unavailable source never triggers fallback.
+For more profiles or a different policy, list the default as well as the other targets:
 
-#+begin_src sh
-luna --profile lab access whoami
-luna --profile west node list
-luna --profile-file /home/alice/.config/autolith/luna.sexp --profile lab node show node001
+#+begin_src lisp
+(:auth (:mode :native :default-profile "homelab")
+ :mode :read
+ :profiles ((:homelab :policy :write)
+            (:production :policy :read)))
 #+end_src
 
-Put selectors before ~--policy~ and all other arguments. With just ~--profile-file FILE~, use its configured default. With neither selector, use the original native INI flow. Explicit INI profiles require verified HTTPS. For Autolith, reload settings and call e.g. ~luna.node {"operation":"list","profile":"lab"}~.
+Top-level ~:mode~ is the Lode conversation intent (default ~:read~). It neither grants nor limits access. Set ~:policy~ on each profile to enforce a client limit (~:read~, ~:write~ or ~:admin~, default ~:write~).
+
+Use ASCII names beginning with a letter or digit, followed by letters, digits, underscores or hyphens. String and keyword names compare in lowercase. Choose unique names and reserve ~reset~ for resetting preferences. A profile named ~native~ is an ordinary profile.
+
+** Settings and credential storage
+
+Use Linux and SBCL with a local filesystem that supports file locking. Trust root and processes running as your Unix user, including Autolith when you use the Lode. They can read and change your credentials. Keep secrets out of ~luna.sexp~.
+
+Use regular files and real directories throughout the path, without symlinks. Use settings files and parent directories owned by you or root, with no group or other write access. This applies equally to explicit files. Keep each credential directory private (0700) with files accessible only to you (0600). For an existing store, add an absolute ~:directory~ to its profile. Choose a separate writable directory per profile, even if policies differ.
+
+Each configured profile has its own ~luna.ini~ and ~token~ under =~/.luna/profiles/<name>/= by default. The client locks the store during use and updates. It checks the cached token against ~token.meta~ for the HTTPS endpoint, CA trust and username. An incomplete or mismatched pair requires fresh authentication. Upstream Luna can replace ~token~ without updating this metadata. Avoid sharing a live cache between clients.
+
+** Migrating existing settings
+
+Replace top-level ~:profile :homelab~ with ~:auth (:mode :native :default-profile "homelab")~ and remove ~:credential-source :ini~ from profile entries. Keep ~:inputs~, policy ceilings and safe directory overrides. Rename dotted names and resolve any duplicates after lowercasing. Check scripts that omit selectors: they now target the default in ~luna.sexp~ when present.
+
+For an existing personal INI, use an explicit directory such as ~:directory "/home/alice/.luna/"~ only if it meets the storage requirements. Log in again for an unbound token. For controller-only installations, create a separate private profile and log in with the approved endpoint and CA. Leave controller-managed files untouched. No credentials are copied automatically.
+
+For mixed configurations, list only native accounts. Remove broker entries rather than reinterpreting them as local accounts. With ~:auth (:mode :broker :default-profile "homelab")~, settings validation signals ~luna:broker-authentication-not-implemented~, a subtype of ~luna:usage-error~, before credential access or network activity. The CLI exits with status 2 and initial Lode activation fails. There is no native retry.
 
 ** Protected Lode inputs
 
-An ~:inputs~ mapping refers to local operation inputs. The Lode reads these files inside Autolith, even when using broker transport. Keep secrets out of these mappings and tool requests. For non-secret files, approve absolute paths and pass ~@input~ for the exact input key in help or ~@lab~ for that key with ~.lab~ appended.
+Use the profile's ~:inputs~ to approve local files by absolute path. Autolith reads them as your Unix user. Keep secrets out of the mapping and tool requests. For non-secret files, pass ~@input~ for the exact input key in help or ~@lab~ for that key with ~.lab~ appended.
+
+For Lode login, add ~:inputs (("login" "/absolute/private/login.ini"))~ to the profile. Substitute the path to a private file with the ~[API]~ section shown in [[*Configure a read-only connection][Configure a read-only connection]]. Match the existing endpoint and CA and any requested username. Login and logout require ~:policy :admin~.
 
 * Testing and development
 
@@ -324,9 +337,9 @@ Run commands from the checkout root. Use ~make check~ for the ASDF suites (~make
 
 ** Lode tests
 
-In the plugin checkout, run ~make check-lode~ for SDK, mock dispatch and loopback TLS tests (curl and OpenSSL 3). Run ~make check-host~ with Linux Autolith 0.78.0 and 0.78.1 releases installed and ~bwrap~ available. Set ~AUTOLITH_RELEASES~ to override the releases directory. Allow the host to create its own verification sandbox. These tests use disposable homes and exercise installation, help, reload, restart, disablement and uninstall without a controller.
+In the plugin checkout, run ~make check-lode~ for SDK, mock dispatch and loopback TLS tests (curl and OpenSSL 3).
 
-Run the broker, multi-UID, broker/Lode and systemd checks in ~clustergeist-broker~. See /Testing/ in the broker README.
+Run ~make check-host~ to test the current Autolith installation on Linux. Install ~bwrap~ and allow the host to create its own verification sandbox. To test specific installed releases, set ~AUTOLITH_VERSIONS~ to a space-separated list of version numbers without the ~v~ prefix. Set ~AUTOLITH_RELEASES~ to override the releases directory. These tests use disposable homes and exercise installation, help, reload, restart, disablement and uninstall without a controller.
 
 ** Regenerate the grammar and fixtures
 

@@ -12,6 +12,24 @@
       (narrow-policy (client-policy client) requested)
       (or requested +default-policy+)))
 
+(defun split-cli-profile-options (argv)
+  "Split off leading selectors without reading settings, including during completion."
+  (let ((words (items argv)) file name)
+    (loop for option = (first words)
+          while (member option '("--profile-file" "--profile") :test #'equal) do
+      (pop words)
+      (let ((value (pop words)))
+        (unless (and (plusp (length value)) (not (uiop:string-prefix-p "-" value)))
+          (usage-error "Expected a value for ~A" option))
+        (if (equal option "--profile-file")
+            (if file (usage-error "Duplicate --profile-file") (setf file value))
+            (if name (usage-error "Duplicate --profile") (setf name value)))))
+    ;; A misplaced selector must fail before dynamic controller discovery.
+    (loop for word in words until (equal word "--")
+          when (member (subseq word 0 (position #\= word)) '("--profile" "--profile-file") :test #'equal)
+            do (usage-error "Use --profile-file FILE or --profile NAME before all other options"))
+    (values words file name)))
+
 ;; Load once into the image. The executable does not need the source tree.
 ;; The policy switch belongs to Luna, not the upstream grammar export.
 (defparameter *grammar*
@@ -24,7 +42,7 @@
                                     " [--policy {read,write,admin}]" (subseq usage usage-end))))
     (setf (gethash "actions" grammar) (concatenate 'vector (getv grammar "actions") (vector *policy-option*))
           (gethash "usage" grammar) policy-usage
-          (gethash "help" grammar) (format nil "~A~A~%  --policy {read,write,admin}~%                        Operation ceiling (default: write; cannot raise a supplied client's ceiling)."
+          (gethash "help" grammar) (format nil "~A~A~%  --policy {read,write,admin}~%                        Limit operations (default: write or the configured ceiling)."
                                            policy-usage (subseq (getv grammar "help") (length usage))))
     grammar))
 

@@ -3,29 +3,32 @@
 (defun test-settings-reload ()
   (let ((previous (settings)))
     (dolist (invalid '("(:mode :write :mode :admin)" "(:mode #.:read)" "(:mode :read) ()"
-                       "(:profile :missing)" "(:profiles ((:native) (:native)))"
-                      "(:profiles ((:native :credential-source :unknown)))"
-                      "(:profiles ((:native :socket \"/tmp/test.sock\")))"
-                      "(:profiles ((:native) (:lab :credential-source :broker)))"
-                      "(:profiles ((:native) (:lab :credential-source :broker :socket \"/test\" :directory \"/ini/\")))"
-                       "(:profiles ((:native) (:lab :credential-source :broker :socket \"/test\" :inputs ((\"login\" \"/login\")))))"
-                       "(:profiles ((:native :password 1)))"
-                       "(:profiles ((:native :inputs ((\"login\" \"../login\")))))"
-                       "(:profiles ((:native :inputs ((\"x\" \"/tmp/x*\")))))"
-                       "(:profiles ((:native :inputs ((\"x\" \"/tmp/x\") (\"x\" \"/tmp/y\")))))"
-                       "(:profile :east :profiles ((:east :directory \"relative\")))"))
+                       "(:profile :native)" "(:auth (:mode :native))"))
       (uiop:with-temporary-file (:stream out :pathname file)
         (write-string invalid out)
         :close-stream
+        (sb-posix:chmod file #o600)
         (let ((*settings-file* file))
           (assert (handler-case (progn (reload-settings) nil) (luna:usage-error () t)))
           (assert (eq previous (settings)))))))
   (uiop:with-temporary-file (:stream out :pathname file)
-    (write-string "(:mode :write)" out)
+    (write-string "(:auth (:mode :broker :default-profile :lab))" out)
     :close-stream
+    (sb-posix:chmod file #o600)
+    (let ((*settings-file* file) (previous (settings)))
+      (assert (handler-case (progn (reload-settings) nil)
+                (luna:broker-authentication-not-implemented () t)))
+      (assert (eq previous (settings)))
+      (delete-file file)
+      (assert (handler-case (progn (reload-settings) nil) (luna:usage-error () t)))
+      (assert (eq previous (settings)))))
+  (uiop:with-temporary-file (:stream out :pathname file)
+    (write-string "(:auth (:mode :native :default-profile :native) :mode :write)" out)
+    :close-stream
+    (sb-posix:chmod file #o600)
     (let ((*settings-file* file)) (reload-settings)))
-  (assert (eq :write (profile-policy (find-profile "native"))))
-  (assert (null (profile-directory (find-profile "native"))))
+  (assert (eq :write (profile-policy (find-profile "NATIVE"))))
+  (assert (profile-directory (find-profile "native")))
   (assert (handler-case (progn (find-profile "west") nil) (luna:usage-error () t))))
 
 (defun test-concurrent-intent ()
@@ -53,7 +56,10 @@
       (assert (null (context "other")))
       (let ((text (host :context-contribution-instruction (context "luna"))))
         (assert (search "profile=west" text))
-        (assert (search "mode=admin" text))
+        (assert (search "intent=admin" text))
+        (assert (search "auth=native" text))
+        (assert (search "policy=read" text))
+        (assert (search (format nil "generation=~D" (settings-generation (settings))) text))
         (assert (not (search "/private" text))))
       (conversation-settings "next" :parent-id "parent")
       (assert (null (gethash "child" *overrides*))))))
@@ -61,7 +67,7 @@
 (defun test-commands ()
   (let* ((*overrides* (make-hash-table :test #'equal))
          (*settings* (parse-settings
-                      '(:profile :east :profiles
+                      '(:auth (:mode :native :default-profile "EAST") :profiles
                         ((:east :directory "/private/east/")
                          (:west :directory "/private/west" :policy :read
                                 :inputs (("bmcsetup.change.password" "/private/input")))))))

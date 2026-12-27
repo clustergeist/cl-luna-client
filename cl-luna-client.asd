@@ -7,12 +7,12 @@
                (:module "src" :serial t
                 :components ((:file "packages") (:file "core") (:file "json")
                              (:file "operations") (:file "redaction")
+                             (:file "store") (:file "profiles")
                              (:file "diagnostics") (:file "http") (:file "documents")
                              (:file "mounts") (:file "records") (:file "crud") (:file "jobs")
                              (:file "identity") (:file "secrets") (:file "hardware")
                              (:file "nodes") (:file "images") (:file "network")
-                             (:file "grammar") (:file "profiles")
-                             (:file "broker-client") (:file "report"))))
+                             (:file "grammar") (:file "report"))))
   :in-order-to ((asdf:test-op (asdf:test-op "cl-luna-client/tests"))))
 
 (asdf:defsystem "cl-luna-client/cli"
@@ -30,6 +30,6 @@
                (:file "jobs") (:file "images") (:file "hardware") (:file "nodes")
                (:file "network") (:file "secrets") (:file "completion")
                (:file "coverage") (:file "operations") (:file "policy") (:file "cli-policy")
-               (:file "broker-client")
+               (:file "store") (:file "profiles")
                (:file "oracle") (:file "run"))
   :perform (asdf:test-op (op component) (uiop:symbol-call :luna :run-tests)))

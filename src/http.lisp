@@ -8,6 +8,20 @@
 (defvar *strict-http* nil)
 (defvar *isolated-curl* nil)
 (defvar *http-response-limit* (* 16 1024 1024))
+(defvar *profile-store* nil)
+
+(defun call-with-profile-store (directory thunk &key create)
+  "Keep a configured operation, including all requests, inside one store lock."
+  (let ((*personal-directory* (uiop:ensure-directory-pathname directory))
+        (*controller-directory* nil)
+        (*strict-http* t)
+        (*isolated-curl* t)
+        (*profile-store* (gensym)))
+    (call-with-locked-store directory
+      (lambda ()
+        (dolist (name '("luna.ini" "token" "token.meta")) (store-validate name))
+        (funcall thunk))
+      :create create)))
 
 (defun personal-directory ()
   (or *personal-directory*
@@ -33,32 +47,40 @@
 (defun ini-trim (string)
   (string-trim '(#\Space #\Tab #\Return #\Newline) string))
 
+(defun parse-ini (in)
+  (let ((ini (obj)) section)
+    (loop for raw = (read-line in nil) while raw
+          for line = (ini-trim raw)
+          for delimiter = (position-if (lambda (c) (find c "=:")) line)
+          unless (or (zerop (length line)) (find (char line 0) "#;"))
+            do (cond ((and (char= (char line 0) #\[)
+                           (char= (char line (1- (length line))) #\]))
+                      (let* ((name (subseq line 1 (1- (length line))))
+                             (key (if (string-equal name "API") "API" name)))
+                        (when (and (equal key "API") (getv ini key))
+                          (fail "Duplicate API section"))
+                        (setf section (obj) (gethash key ini) section)))
+                     ((and section delimiter (plusp delimiter))
+                      (let ((key (string-upcase (ini-trim (subseq line 0 delimiter)))))
+                        (when (and (eq section (getv ini "API")) (gethash key section))
+                          (fail "Duplicate API option"))
+                        (setf (gethash key section) (ini-trim (subseq line (1+ delimiter))))))
+                     (t (fail "Invalid Luna INI file"))))
+    ini))
+
+(defun read-approved-ini (file)
+  (call-with-credential-stream file #'parse-ini))
+
 (defun read-ini (file)
-  "Return section -> upper-case option -> literal string, or NIL if unreadable."
-  (when (http-readable-p file)
-    (handler-case
-        (let ((ini (obj)) section)
-          (with-open-file (in file :external-format :utf-8)
-            (loop for raw = (read-line in nil) while raw
-                  for line = (ini-trim raw)
-                  for delimiter = (position-if (lambda (c) (find c "=:")) line)
-                  unless (or (zerop (length line)) (find (char line 0) "#;"))
-                    do (cond ((and (char= (char line 0) #\[)
-                                   (char= (char line (1- (length line))) #\]))
-                              (let* ((name (subseq line 1 (1- (length line))))
-                                     (key (if (string-equal name "API") "API" name)))
-                                (when (and (equal key "API") (getv ini key))
-                                  (fail "Duplicate API section"))
-                                (setf section (obj) (gethash key ini) section)))
-                             ((and section delimiter)
-                              (let ((key (string-upcase (ini-trim (subseq line 0 delimiter)))))
-                                (when (and (eq section (getv ini "API")) (gethash key section))
-                                  (fail "Duplicate API option"))
-                                (setf (gethash key section) (ini-trim (subseq line (1+ delimiter))))))
-                             (t (fail "Invalid Luna INI file")))))
-          ini)
-      (luna-error (condition) (error condition))
-      (error () (fail "Cannot read Luna INI file")))))
+  "Return section -> upper-case option -> literal string, or NIL if absent."
+  (handler-case
+      (cond ((and *profile-store* (equal file (personal-ini)))
+             (let ((text (store-read "luna.ini")))
+               (when text (with-input-from-string (in text) (parse-ini in)))))
+            ((http-readable-p file)
+             (with-open-file (in file :external-format :utf-8) (parse-ini in))))
+    (luna-error (condition) (error condition))
+    (error () (fail "Cannot read Luna INI file"))))
 
 (defun http-ini-string (ini)
   (with-output-to-string (out)
@@ -176,8 +198,7 @@
 ;; max-time applies to the transfer, not to reading its configuration.
 (defvar *http-helper-seconds* nil)
 
-;; An isolated helper that cannot be reaped is a fatal broker failure, not a
-;; recoverable transport error. Unwind to the supervisor for group cleanup.
+;; A helper that cannot be reaped must abort the entire operation.
 (define-condition http-helper-stuck (serious-condition) ())
 
 (defun finish-http-helper (process completed)
@@ -200,7 +221,7 @@
   (let ((input (sb-ext:string-to-octets configuration :external-format :utf-8)))
     (when (> (length input) 10000000) (fail "HTTP request exceeds curl config limit"))
     (handler-case
-        ;; Disable curlrc first. The isolated broker also discards the inherited
+        ;; Disable curlrc first. Configured profiles also discard the inherited
         ;; environment (including SSLKEYLOGFILE, proxy and trust overrides).
         (let ((process (apply #'uiop:launch-program
                               (cons (if *isolated-curl* "/usr/bin/curl" "curl")
@@ -337,8 +358,66 @@
 (defparameter *luna-password-prompt*
   "Luna strips double quotes (\"). Do not include them. Password: ")
 
+(defun profile-endpoint (endpoint)
+  "Accept a host and optional decimal port, never a URL or userinfo."
+  (let* ((host-end (if (uiop:string-prefix-p "[" endpoint)
+                       (1+ (or (position #\] endpoint) (fail "Invalid IPv6 address")))
+                       (or (position #\: endpoint) (length endpoint))))
+         (host (string-downcase (subseq endpoint 0 host-end)))
+         (port (when (< host-end (length endpoint)) (subseq endpoint (1+ host-end)))))
+    (unless (and (plusp host-end)
+                 (if (char= #\[ (char host 0))
+                     (ignore-errors (sb-bsd-sockets:make-inet6-address (subseq host 1 (1- host-end))))
+                     (every (lambda (part)
+                              (and (<= 1 (length part) 63)
+                                   (not (char= #\- (char part 0)))
+                                   (not (char= #\- (char part (1- (length part)))))
+                                   (every (lambda (ch) (find ch "abcdefghijklmnopqrstuvwxyz0123456789-")) part)))
+                            (split #\. host)))
+                 (or (not port)
+                     (and (char= #\: (char endpoint host-end)) (<= 1 (length port) 5)
+                          (every (lambda (c) (char<= #\0 c #\9)) port)
+                          (<= 1 (parse-integer port) 65535))))
+      (fail "Expected a Luna daemon host or host:port"))
+    (if (or (not port) (= (parse-integer port) 443)) host
+        (format nil "~a:~d" host (parse-integer port)))))
+
+(defun profile-target (api)
+  (require-native-authentication api)
+  (unless (and (string-equal "https" (getv api "PROTOCOL"))
+               (member (or (getv api "VERIFY_CERTIFICATE") "yes") '("yes" "true" "y") :test #'string-equal))
+    (fail "Luna requires HTTPS and VERIFY_CERTIFICATE=yes"))
+  (let ((endpoint (or (getv api "ENDPOINT") (fail "Missing Luna endpoint")))
+        (ca (getv api "CA_FILE")))
+    (when (and ca (not (uiop:string-prefix-p "/" ca))) (fail "Expected absolute CA_FILE"))
+    (values (format nil "https://~a" (profile-endpoint (string-right-trim "/" endpoint))) t ca)))
+
+(defvar *profile-ca-path* nil)
+(defvar *profile-ca-digest* nil)
+
+(defun call-with-profile-trust (api thunk)
+  ;; Bind the token to the exact CA file contents used by curl, even across
+  ;; atomic replacement of the operator's PEM file.
+  (let ((ca (nth-value 2 (profile-target api)))
+        (*profile-ca-path* nil) (*profile-ca-digest* nil))
+    (if ca
+        (call-with-settings-stream ca nil
+          (lambda (stream)
+            (setf *profile-ca-path* (format nil "/proc/~d/fd/~d" (sb-posix:getpid)
+                                            (sb-sys:fd-stream-fd stream)))
+            (let ((contents (uiop:read-file-string *profile-ca-path* :external-format :utf-8)))
+              (when (zerop (length contents)) (fail "Empty CA file"))
+              (setf *profile-ca-digest* (sha256-hex contents))
+              (funcall thunk))))
+        (funcall thunk))))
+
 (defun http-settings (api)
   (require-native-authentication api)
+  (when *profile-store*
+    (unless (and (plusp (length (getv api "USERNAME"))) (getv api "PASSWORD"))
+      (fail "Missing Luna credentials: run luna access login"))
+    (check-luna-password (getv api "PASSWORD"))
+    (return-from http-settings (profile-target api)))
   (dolist (key '("USERNAME" "PASSWORD" "PROTOCOL" "ENDPOINT" "VERIFY_CERTIFICATE"))
     (unless (getv api key) (fail "~a is not found in API section" key)))
   (check-luna-password (getv api "PASSWORD"))
@@ -360,6 +439,8 @@
 
 (defun http-api-exchange (api request &optional token probe)
   (multiple-value-bind (base verify ca-file) (http-settings api)
+    (when (and *profile-store* ca-file)
+      (setf ca-file (or *profile-ca-path* (fail "CA file not validated"))))
     ;; Only the legacy, unauthenticated probe skips certificate checks.
     (http-exchange base (and verify (or *strict-http* (not probe) ca-file)) request token probe ca-file)))
 
@@ -371,10 +452,49 @@
          (body (response-body response))
          (token (and (hash-table-p body) (getv body "token"))))
     (unless (and (= (response-status response) 201) (stringp token) (plusp (length token))
-                 (every (lambda (c) (<= 33 (char-code c) 126)) token))
+                 (every (lambda (c) (<= 33 (char-code c) 126)) token)
+                 (or (not *profile-store*) (> (or (http-jwt-expiry token) 0) (get-universal-time))))
       (error 'daemon-error :status (response-status response)
              :message (format nil "Authentication failed (HTTP ~d)" (response-status response))))
     token))
+
+(defun token-binding (api token)
+  (sha256-hex (encode-json (vector "luna-cache-v1" (profile-target api) (getv api "USERNAME")
+                                   (or (getv api "CA_FILE") "system") (or *profile-ca-digest* "") token))))
+
+(defun drop-profile-token ()
+  (store-delete "token.meta")
+  (store-delete "token"))
+
+(defun cached-profile-token (api)
+  (let ((token (store-read "token")) (binding (store-read "token.meta")))
+    (cond ((and token binding (equal binding (token-binding api token))
+                (> (or (http-jwt-expiry token) 0) (get-universal-time))) token)
+          ((or token binding) (drop-profile-token) nil))))
+
+(defun save-profile-token (api token &optional ini)
+  ;; Readers hold the same lock. Metadata is the commit record: a crash
+  ;; between these atomic writes leaves an unbound, unusable cache.
+  (let ((binding (token-binding api token)))
+    (store-delete "token.meta")
+    (when ini (store-write "luna.ini" (http-ini-string ini)))
+    (store-write "token" token)
+    (store-write "token.meta" binding)
+    token))
+
+(defun profile-request (api request probe)
+  (call-with-profile-trust api
+    (lambda ()
+      (if probe
+          (http-api-exchange api request nil t)
+          (let ((token (or (cached-profile-token api)
+                           (save-profile-token api (http-fetch-token api)))))
+            ;; Do not replay a potentially mutating request. Reauthenticate
+            ;; on the next operation if the daemon rejected this token.
+            (handler-case (http-api-exchange api request token)
+              (daemon-error (condition)
+                (when (eql 401 (error-status condition)) (drop-profile-token))
+                (error condition))))))))
 
 (defun http-client (&key progress (policy +default-policy+))
   (validate-policy policy)
@@ -382,6 +502,7 @@
                        (if *strict-http* (http-existing-p (personal-ini)) (http-readable-p (personal-ini)))))
          (file (if personal (personal-ini) (controller-ini)))
          (cache (if personal (personal-token) (merge-pathnames "token.txt" *controller-directory*)))
+         (store *profile-store*)
          (ini (or (read-ini file) (fail "Cannot read Luna credentials: run luna access login")))
          (api (or (getv ini "API") (fail "API section is not found in Luna credentials"))))
     (http-settings api)
@@ -390,13 +511,15 @@
                  (http-private-write cache token)
                  token))
              (send (request)
-               (if (and (eq (request-method request) :get) (equal (request-path request) "/version"))
-                   (http-api-exchange api request nil t)
-                   (let* ((token (or (http-cached-token cache) (renew)))
-                          (response (http-api-exchange api request token)))
-                     (if (= 401 (response-status response))
-                         (http-api-exchange api request (renew))
-                         response)))))
+               (unless (eq store *profile-store*) (fail "Luna client used outside its credential store"))
+               (let ((probe (and (eq (request-method request) :get) (equal (request-path request) "/version"))))
+                 (cond (store (profile-request api request probe))
+                       (probe (http-api-exchange api request nil t))
+                       (t (let* ((token (or (http-cached-token cache) (renew)))
+                                 (response (http-api-exchange api request token)))
+                            (if (= 401 (response-status response))
+                                (http-api-exchange api request (renew))
+                                response)))))))
       (make-client :transport #'send :progress progress :policy policy))))
 
 (defun validate-daemon (client)
@@ -424,7 +547,55 @@
       (http-hidden-prompt 0 prompt *error-output*)
       (http-prompt prompt *error-output*)))
 
+(defun login-value (value)
+  (unless (and (equal value (ini-trim value)) (not (find #\Newline value)) (not (find #\Return value)))
+    (fail "Login values must fit on a single INI line without outer whitespace"))
+  value)
+
+(defun prompt-profile-target ()
+  (let* ((endpoint (profile-endpoint (http-prompt "HTTPS daemon endpoint (host[:port]): ")))
+         (ca (login-value (http-prompt "Absolute CA file path (empty for system trust): ")))
+         (api (obj "ENDPOINT" endpoint "PROTOCOL" "https" "VERIFY_CERTIFICATE" "yes")))
+    (when (plusp (length ca)) (setf (gethash "CA_FILE" api) ca))
+    api))
+
+(defun profile-target-options (api)
+  (profile-target api)
+  (let ((target (obj "ENDPOINT" (getv api "ENDPOINT") "PROTOCOL" "https" "VERIFY_CERTIFICATE" "yes")))
+    (when (getv api "CA_FILE") (setf (gethash "CA_FILE" target) (getv api "CA_FILE")))
+    target))
+
+(defun profile-login (inv &optional approved)
+  (let* ((ini (read-ini (personal-ini)))
+         (current (when ini (or (getv ini "API") (fail "Missing Luna API section"))))
+         (api (profile-target-options (or approved current (prompt-profile-target))))
+         (name (arg inv "username")))
+    (when approved
+      (http-settings approved)
+      (when (and (truth name) (not (equal name (getv approved "USERNAME"))))
+        (fail "Requested username does not match the approved login input"))
+      (when (and current (not (equal (multiple-value-list (profile-target current))
+                                    (multiple-value-list (profile-target approved)))))
+        (fail "Login input does not match the configured Luna target")))
+    (call-with-profile-trust api
+      (lambda ()
+        (setf (gethash "USERNAME" api)
+              (login-value (cond (approved (getv approved "USERNAME"))
+                                 ((truth name) name)
+                                 (t (http-prompt "Username: "))))
+              (gethash "PASSWORD" api)
+              (login-value (if approved (getv approved "PASSWORD") (prompt-password *luna-password-prompt*))))
+        (let ((token (http-fetch-token api)) (settings (or ini (obj))))
+          (setf (gethash "API" settings) api)
+          (save-profile-token api token settings))
+        (message-result "Logged in. Profile credentials and token cache saved.")))))
+
+(defun login-approved (inv api)
+  (unless (and *profile-store* api) (fail "An approved profile login input is required"))
+  (profile-login inv api))
+
 (defun login (inv)
+  (when *profile-store* (return-from login (profile-login inv)))
   (let* ((file (personal-ini)) (cache (personal-token))
          (ini (or (read-ini file) (obj)))
          (controller (when *controller-directory* (getv (read-ini (controller-ini)) "API"))))
@@ -451,9 +622,7 @@
                    "PROTOCOL" (or (getv target "PROTOCOL") "https")
                    "VERIFY_CERTIFICATE" (or (getv target "VERIFY_CERTIFICATE") "no"))))
     (when ca-file (setf (gethash "CA_FILE" api) ca-file))
-    (dolist (value (list username password endpoint))
-      (unless (and (equal value (ini-trim value)) (not (find #\Newline value)) (not (find #\Return value)))
-        (fail "Login values must fit on a single INI line without outer whitespace")))
+    (mapc #'login-value (list username password endpoint))
     (http-private-directory :create t)
     (http-unlink cache)
     (save-login ini api file cache (http-fetch-token api))))
@@ -466,6 +635,13 @@
 
 (defun logout (inv)
   (declare (ignore inv))
+  (when *profile-store*
+    (let ((ini (read-ini (personal-ini))))
+      (when ini
+        (setf (gethash "API" ini) (profile-target-options (getv ini "API")))
+        (store-write "luna.ini" (http-ini-string ini)))
+      (drop-profile-token)
+      (return-from logout (message-result "Removed profile credentials and token cache."))))
   (require-native-authentication (getv (read-ini (personal-ini)) "API"))
   (http-private-directory)
   (let ((removed (remove nil (mapcar #'http-unlink (list (personal-ini) (personal-token))))))
