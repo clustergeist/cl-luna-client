@@ -45,7 +45,43 @@
   (let ((uid (sb-posix:stat-uid stat)))
     (or (zerop uid) (= uid (sb-posix:geteuid)))))
 
-(defun check-directory (stat private tmp)
+(sb-alien:define-alien-routine ("fgetxattr" %fgetxattr) sb-alien:long
+  (fd sb-alien:int) (name sb-alien:c-string) (value sb-alien:system-area-pointer)
+  (size sb-alien:unsigned-long))
+
+(defun sole-primary-user-p (uid gid)
+  ;; Group member lists omit primary memberships. Use getent for an isolated
+  ;; NSS cursor: getpwent shares process state and can leave errno set at EOF.
+  (let ((found nil) (shared nil))
+    (flet ((scan (stream)
+             (loop for line = (read-line stream nil) while line do
+               (let ((fields (uiop:split-string line :separator '(#\:))))
+                 (when (= gid (parse-integer (fourth fields)))
+                   (if (= uid (parse-integer (third fields)))
+                       (setf found t)
+                       (setf shared t)))))))
+      (handler-case
+          (progn
+            (uiop:run-program '("/usr/bin/getent" "passwd") :output #'scan :error-output nil)
+            (and found (not shared)))
+        (error () nil)))))
+
+(defun private-home-group-p (fd stat)
+  (let* ((uid (sb-posix:geteuid))
+         (gid (sb-posix:stat-gid stat))
+         (user (sb-posix:getpwuid uid))
+         (group (sb-posix:getgrgid gid)))
+    (and user group (= uid (sb-posix:stat-uid stat))
+         (= gid (sb-posix:passwd-gid user))
+         (equal (sb-posix:passwd-name user) (sb-posix:group-name group))
+         (every (lambda (name) (equal name (sb-posix:passwd-name user)))
+                (sb-posix:group-mem group))
+         ;; With an extended ACL the group bits describe the ACL mask.
+         (minusp (%fgetxattr fd "system.posix_acl_access" (sb-sys:int-sap 0) 0))
+         (= (sb-alien:get-errno) sb-posix:enodata)
+         (sole-primary-user-p uid gid))))
+
+(defun check-directory (stat private tmp home-fd)
   (let ((mode (sb-posix:stat-mode stat)))
     (unless (and (sb-posix:s-isdir mode)
                  (cond (private
@@ -54,14 +90,22 @@
                        ;; Only /tmp, sticky and owned by the system root. The
                        ;; latter may have an unmapped uid in a user namespace.
                        ((and tmp (logtest mode #o1000)))
-                       (t (and (trusted-owner-p stat) (not (logtest mode #o022))))))
+                       (t (and (trusted-owner-p stat) (not (logtest mode #o002))
+                               (or (not (logtest mode #o020))
+                                   (and home-fd (private-home-group-p home-fd stat)))))))
       (usage-error (if private "Credential directory must be user-owned and mode 0700"
                        "Unsafe Luna directory ancestor (ownership or permissions)")))))
 
-(defun walk-directory (components function &key private create)
+(defun walk-directory (components function &key private create
+                                            (home (or (uiop:getenvp "HOME") (user-homedir-pathname))))
   "Call FUNCTION on the last existing directory FD and any missing suffix."
   (handler-case
       (let* ((flags (logior sb-posix:o-rdonly sb-posix:o-directory))
+             (home-parts (and (uiop:absolute-pathname-p home) (file-components home)))
+             (home-tail (when (and home-parts
+                                   (<= (length home-parts) (length components))
+                                   (every #'equal home-parts components))
+                          (nthcdr (1- (length home-parts)) components)))
              (fd (sb-posix:open "/" (logior flags +o-cloexec+))))
         (unwind-protect
              (progn
@@ -79,9 +123,12 @@
                        (sb-posix:close fd)
                        (setf fd next)
                        (let ((stat (sb-posix:fstat fd)))
-                         (check-directory stat (and private (null (rest tail)))
+                         (check-directory stat
+                                          (or (and private (null (rest tail)))
+                                              (and (eq tail (rest home-tail)) (equal part ".luna")))
                                           (and (eq components tail) (equal part "tmp")
-                                               (= (sb-posix:stat-uid root) (sb-posix:stat-uid stat)))))))
+                                               (= (sb-posix:stat-uid root) (sb-posix:stat-uid stat)))
+                                          (and (eq tail home-tail) fd)))))
                (funcall function fd nil))
           (sb-posix:close fd)))
     (sb-posix:syscall-error () (usage-error "Cannot access Luna files securely"))))

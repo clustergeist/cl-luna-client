@@ -313,7 +313,9 @@ Use ASCII names beginning with a letter or digit, followed by letters, digits, u
 
 Use Linux and SBCL with a local filesystem that supports file locking. Trust root and processes running as your Unix user, including Autolith when you use the Lode. They can read and change your credentials. Keep secrets out of ~luna.sexp~.
 
-Use regular files and real directories throughout the path, without symlinks. Use settings files and parent directories owned by you or root, with no group or other write access. This applies equally to explicit files. Keep each credential directory private (0700) with files accessible only to you (0600). For an existing store, add an absolute ~:directory~ to its profile. Choose a separate writable directory per profile, even if policies differ.
+Use regular files and real directories throughout the path, without symlinks. Use settings files and parent directories owned by you or root, with no group or other write access. This applies equally to explicit files. Your home directory may be group-writable (for example, 0775) if you own it, its group is your same-named primary group, and it has no extended access ACL. Luna checks for other group members using the system account database. On machines with incomplete directory service listings, confirm the group is private before using this exception.
+
+Keep =~/.luna/= and each credential directory private (0700) with credential files accessible only to you (0600 or 0400). For an existing store, add an absolute ~:directory~ to its profile. Choose a separate writable directory per profile, even if policies differ.
 
 Each configured profile has its own ~luna.ini~ and ~token~ under =~/.luna/profiles/<name>/= by default. The client locks the store during use and updates. It checks the cached token against ~token.meta~ for the HTTPS endpoint, CA trust and username. An incomplete or mismatched pair requires fresh authentication. Upstream Luna can replace ~token~ without updating this metadata. Avoid sharing a live cache between clients.
 
