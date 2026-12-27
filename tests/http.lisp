@@ -1,7 +1,7 @@
 (in-package #:luna)
 
 (defun http-test-reply (status &optional (body ""))
-  (values (sb-ext:string-to-octets (format nil "~a~%LUNA:~d:{}" body status)
+  (values (sb-ext:string-to-octets (format nil "HTTP/1.1 ~d~%~%~a" status body)
                                    :external-format :utf-8) 0))
 
 (defun http-test-jwt (expiry)
@@ -318,6 +318,11 @@
   (assert (equal "/node/%C3%A9%20%23?q=a%2Fb%26"
                  (http-url "" (make-request :path "/node/é #" :query (obj "q" "a/b&")))))
   (assert (null (response-body (http-curl-response (http-test-reply 204)))))
+  (let* ((raw (format nil "HTTP/1.1 100 Continue~%X: stale~%~%HTTP/2 200~%X: a~%x: b~%~%HTTP/2 403"))
+         (reply (http-curl-response (sb-ext:string-to-octets raw))))
+    (assert (= 200 (response-status reply)))
+    (assert (equalp #("a" "b") (gethash "x" (response-headers reply))))
+    (assert (equal "HTTP/2 403" (response-body reply))))
   (assert (handler-case (progn (http-curl-config (make-request :method :get) "url" t
                                                   (format nil "bad~%header")) nil)
             (luna-error () t)))

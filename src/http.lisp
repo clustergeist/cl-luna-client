@@ -216,8 +216,7 @@
          (uiop:wait-process process))))
 
 (defun http-curl-run (configuration)
-  ;; Curl >= 7.83 supplies header_json. Keep the write-out marker outside
-  ;; the body, even for an empty response or arbitrary binary content.
+  ;; Keep headers in the bounded stream, excluding proxy CONNECT replies.
   (let ((input (sb-ext:string-to-octets configuration :external-format :utf-8)))
     (when (> (length input) 10000000) (fail "HTTP request exceeds curl config limit"))
     (handler-case
@@ -226,11 +225,11 @@
         (let ((process (apply #'uiop:launch-program
                               (cons (if *isolated-curl* "/usr/bin/curl" "curl")
                                     '("--disable" "--silent" "--globoff" "--path-as-is"
-                                      "--proto" "=http,https" "--write-out" "\\nLUNA:%{http_code}:%{header_json}"
+                                      "--proto" "=http,https" "--include" "--suppress-connect-headers"
                                       "--config" "-"))
                               :input :stream :output :stream :error-output nil
                               :element-type '(unsigned-byte 8)
-                              (when *isolated-curl* '(:environment ("LC_ALL=C")))))
+                              (when *isolated-curl* (list :environment (list "LC_ALL=C")))))
               bytes status)
           (flet ((exchange ()
                    (with-open-stream (out (uiop:process-info-output process))
@@ -250,18 +249,36 @@
       (transport-error (condition) (error condition))
       (error () (http-fail "Cannot execute HTTP request using curl")))))
 
+(defun http-response-prefix (bytes)
+  ;; Skip informational blocks without searching the body for delimiters.
+  (let ((start 0) (headers (make-hash-table :test 'equal)))
+    (flet ((line ()
+             (let* ((lf (or (position 10 bytes :start start) (fail "Incomplete HTTP headers")))
+                    (end (if (and (> lf start) (= 13 (aref bytes (1- lf)))) (1- lf) lf)))
+               (prog1 (sb-ext:octets-to-string bytes :start start :end end :external-format :latin-1)
+                 (setf start (1+ lf))))))
+      (loop for text = (line)
+            for space = (position #\Space text)
+            for status = (or (and space (uiop:string-prefix-p "HTTP/" text)
+                                  (parse-integer text :start (1+ space) :junk-allowed t))
+                             (fail "Invalid HTTP response"))
+            do (clrhash headers)
+               (loop for field = (line) until (zerop (length field))
+                     do (let ((colon (position #\: field)))
+                          (when colon
+                            (push (string-trim '(#\Space #\Tab) (subseq field (1+ colon)))
+                                  (gethash (string-downcase (subseq field 0 colon)) headers)))))
+            unless (and (<= 100 status 199) (/= status 101))
+              return (values status headers start)))))
+
 (defun http-curl-response (bytes)
-  (let* ((marker (sb-ext:string-to-octets (format nil "~%LUNA:")))
-         (end (or (search marker bytes :from-end t) (fail "Invalid HTTP response")))
-         (start (+ end (length marker)))
-         (status (parse-integer (sb-ext:octets-to-string bytes :start start :end (+ start 3))))
-         (headers (ignore-errors (decode-json (sb-ext:octets-to-string bytes :start (+ start 4)
-                                                                             :external-format :utf-8))))
-         (body (when (plusp end)
-                 (let ((string (ignore-errors (sb-ext:octets-to-string bytes :end end
-                                                                              :external-format :utf-8))))
-                   (if string (or (ignore-errors (decode-json string)) string) (subseq bytes 0 end))))))
-    (make-response :body body :status status :headers headers)))
+  (multiple-value-bind (status headers start) (http-response-prefix bytes)
+    (maphash (lambda (key values)
+               (setf (gethash key headers) (coerce (nreverse values) 'vector))) headers)
+    (let ((body (when (< start (length bytes))
+                  (let ((text (ignore-errors (sb-ext:octets-to-string bytes :start start :external-format :utf-8))))
+                    (if text (or (ignore-errors (decode-json text)) text) (subseq bytes start))))))
+      (make-response :body body :status status :headers headers))))
 
 (defvar *http-runner* #'http-curl-run)
 (defvar *http-sleep* #'sleep)

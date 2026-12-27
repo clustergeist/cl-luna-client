@@ -67,11 +67,20 @@
         (error () nil)))))
 
 (defun home-group-info (uid gid)
-  (let ((user (sb-posix:getpwuid uid)) (group (sb-posix:getgrgid gid)))
-    (when (and user group)
-      (values (sb-posix:passwd-name user) (sb-posix:passwd-gid user)
-              (sb-posix:group-name group) (sb-posix:group-mem group)
-              (sole-primary-user-p uid gid)))))
+  ;; Older SB-POSIX releases omit the supplementary member list. Query
+  ;; the same NSS database as sole-primary-user-p and reject ambiguous rows.
+  (handler-case
+      (let* ((user (sb-posix:getpwuid uid))
+             (rows (uiop:run-program (list "/usr/bin/getent" "group" (write-to-string gid :base 10 :radix nil))
+                                     :output :lines :error-output nil)))
+        (when (and user (= 1 (length rows)))
+          (destructuring-bind (name password id members) (uiop:split-string (first rows) :separator '(#\:))
+            (declare (ignore password))
+            (when (= gid (parse-integer id))
+              (values (sb-posix:passwd-name user) (sb-posix:passwd-gid user) name
+                      (unless (zerop (length members)) (uiop:split-string members :separator '(#\,)))
+                      (sole-primary-user-p uid gid))))))
+    (error () nil)))
 
 (defun private-home-group-p (uid gid lookup)
   ;; These are vetoes, not proof: NSS enumeration may be incomplete.

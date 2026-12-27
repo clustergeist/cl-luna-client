@@ -13,7 +13,7 @@
 (defun test-named-node-views (profile)
   ;; Keep the real profile bindings while supplying a synthetic daemon reply.
   (let* ((data (luna::config-envelope "node" "n1" (luna:obj "name" "n1")))
-         (body (format nil "~a~%LUNA:200:{}" (luna:encode-json data)))
+         (body (format nil "HTTP/2 200~%~%~a" (luna:encode-json data)))
          (luna::*http-runner*
            (lambda (config)
              (assert (search "/config/node" config))
@@ -40,9 +40,8 @@
              (push config calls)
              (let ((login (search "/token" config)))
                (values (sb-ext:string-to-octets
-                        (format nil "~a~%LUNA:~d:{}"
-                                (if login (luna:encode-json (luna:obj "token" (fixture-token))) "{}")
-                                (if login status 401))) 0)))))
+                        (format nil "HTTP/2 ~d~%~%~a" (if login status 401)
+                                (if login (luna:encode-json (luna:obj "token" (fixture-token))) "{}"))) 0)))))
     (flet ((access (profile operation &optional username)
              (call-with-target profile
                                (luna:make-invocation :path (list "access" operation)

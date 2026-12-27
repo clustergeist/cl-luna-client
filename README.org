@@ -18,7 +18,7 @@ For another release, compare the commands and HTTP requests you need against tha
 
 * Standalone installation
 
-Use Linux with SBCL and its bundled ASDF, ~sb-posix~ and ~sb-bsd-sockets~. Install GNU Make for the executables, Git to clone the repository and curl 7.83 or newer for controller requests. For YAML support use ~libyaml-0.so.2~ on x86-64 Linux. You can build and run the client without Python or Quicklisp.
+Use Linux with SBCL and its bundled ASDF, ~sb-posix~ and ~sb-bsd-sockets~. Install GNU Make for the executables, Git to clone the repository and curl 7.76.1 or newer for controller requests. For YAML support use ~libyaml-0.so.2~ on x86-64 Linux. You can build and run the client without Python or Quicklisp.
 
 ** Get the source
 
@@ -59,7 +59,7 @@ source "$HOME/.local/luna-cl/share/bash-completion/completions/luna"
 
 Run ~luna --help~ to check the selected profile and policy offline. If you already have working credentials for the intended account, go to [[*Inspect nodes][Inspect nodes]].
 
-For a new connection, install curl 7.83 or newer at ~/usr/bin/curl~. Get the controller's certificate hostname, port and your Luna username from your administrator. For a private certificate authority (CA), obtain the CA certificate in PEM format, verify its fingerprint independently and save it at an absolute path protected from untrusted writes.
+For a new connection, install curl 7.76.1 or newer at ~/usr/bin/curl~. Get the controller's certificate hostname, port and your Luna username from your administrator. For a private certificate authority (CA), obtain the CA certificate in PEM format, verify its fingerprint independently and save it at an absolute path protected from untrusted writes.
 
 Save this form in =~/.config/luna/luna.sexp=, creating the directory if needed. Use ~homelab~ or substitute your own profile name in both places. Login and logout require an ~:admin~ policy even for a read-only Luna account.
 
@@ -161,7 +161,7 @@ Expect ~233~. Try a node query offline by supplying a function that returns a sa
 (node-summary (luna:make-client :policy :read :transport #'sample-nodes))
 #+end_src
 
-The two values are ~("node001")~ and ~200~: the names in the node map and the HTTP status. To query a real controller, install curl 7.83 or newer and use existing Luna credentials or prepare =~/.luna/luna.ini= in a private directory (0700) with file mode 0600. Replace the endpoint, CA path, username and password locally:
+The two values are ~("node001")~ and ~200~: the names in the node map and the HTTP status. To query a real controller, install curl 7.76.1 or newer and use existing Luna credentials or prepare =~/.luna/luna.ini= in a private directory (0700) with file mode 0600. Replace the endpoint, CA path, username and password locally:
 
 #+begin_example
 [API]
@@ -184,7 +184,7 @@ Expect names from your cluster in place of the sample. Use the first value of ~l
 
 * Autolith Lode
 
-A Lode is an Autolith extension. Install [[https://github.com/lambda-symbolics/autolith/blob/master/docs/guide.org][Autolith]] on Linux and curl 7.83 or newer. Use a read-only Luna account for inventory.
+A Lode is an Autolith extension. Install [[https://github.com/lambda-symbolics/autolith/blob/master/docs/guide.org][Autolith]] on Linux and curl 7.76.1 or newer. Use a read-only Luna account for inventory.
 
 ** Install from GitHub or a local checkout
 
