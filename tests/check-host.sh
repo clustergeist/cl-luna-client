@@ -6,7 +6,9 @@ releases=${AUTOLITH_RELEASES:-${XDG_DATA_HOME:-$HOME/.local/share}/autolith/inst
 tmp=$(realpath "$(mktemp -d)")
 trap 'rm -rf -- "$tmp"' EXIT
 
-for version in 0.78.0 0.78.1; do
+umask 077
+read -ra versions <<< "${AUTOLITH_VERSIONS:-$(<"$releases/../current/libexec/autolith/VERSION")}"
+for version in "${versions[@]}"; do
     release=$(realpath "$releases/v$version-$(uname -m)-linux")
     echo "Testing Autolith $version"
     [[ $(<"$release/libexec/autolith/VERSION") == "$version" ]]
@@ -37,13 +39,13 @@ LISP
           CL_EXEC_SANDBOX_BWRAP="$(command -v bwrap)"
           "$sbcl" --noinform --no-sysinit --no-userinit --script)
     setup=$("${host[@]}" "$source_root/script/release-dependencies.lisp" "$source_root")
-    echo '(:invalid t)' > "$root/config/autolith/luna.sexp"
+    echo '(:auth (:mode :broker :default-profile "offline"))' > "$root/config/autolith/luna.sexp"
     for stage in install activate restart disabled removed; do
         echo "  $stage"
         (cd "$root/work" && "${host[@]}" lode-host.lisp "$setup" "$stage")
         case $stage in
-            install) printf '(:profile :offline :profiles ((:offline :policy :read :directory "%s/unused/")))\n' \
-                         "$root" > "$root/config/autolith/luna.sexp" ;;
+            install) echo '(:auth (:mode :native :default-profile "offline") :profiles ((:offline :policy :read)))' \
+                        > "$root/config/autolith/luna.sexp" ;;
             disabled) rm "$root/config/autolith/init.lisp"; rm -r "$export_dir" ;;
         esac
     done

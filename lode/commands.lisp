@@ -23,9 +23,9 @@
                  (remhash id *overrides*))))
            *overrides*))
 
-(defun conversation-settings (conversation-id &key parent-id pathname)
+(defun conversation-settings (conversation-id &key parent-id pathname (config (settings)))
   "Return a detached intent plist. Snapshot parent defaults once per child."
-  (let ((id (conversation-key conversation-id)) (config (settings)))
+  (let ((id (conversation-key conversation-id)))
     (sb-thread:with-mutex (*overrides-lock*)
       (let ((entry (gethash id *overrides*)))
         (when (and parent-id (not (getf entry :inherited)))
@@ -53,39 +53,49 @@
         (setf (gethash id *overrides*) entry)
         (effective-settings entry config)))))
 
-(defun current-intent (conversation)
-  (conversation-settings (host :conversation-identifier conversation)
+(defun current-intent (conversation config)
+  (conversation-settings (host :conversation-identifier conversation) :config config
                          :parent-id (host :conversation-parent-identifier conversation)
                          :pathname (host :conversation-pathname conversation)))
 
 (defun intent-line (intent config)
   (destructuring-bind (&key mode profile) intent
     (let ((target (lookup-profile profile config)))
-      (format nil "Luna: profile=~A mode=~(~A~) (intent), ~A."
-              profile mode
+      (format nil "Luna: auth=~(~A~) profile=~A generation=~D intent=~(~A~) ~A."
+              (settings-auth-mode config) profile (settings-generation config) mode
               (if target
-                  (format nil "policy=~(~A~)~:[~; via broker (use the terminal to unlock or lock)~]"
-                          (profile-policy target) (eq :broker (profile-credential-source target)))
+                  (format nil "policy=~(~A~)" (profile-policy target))
                   "profile unavailable, reselect before execution")))))
 
 (defun luna-context (request)
-  (let ((intent (current-intent (host :request-context-conversation request))))
+  (let* ((config (settings))
+         (intent (current-intent (host :request-context-conversation request) config)))
     (when (find "luna" (host :request-context-tool-namespaces request)
                 :test #'equal :key (lambda (ns) (host :json-get ns "name")))
       (host :make-context-contribution :identifier "luna" :lifetime :next-request
-            :instruction (intent-line intent (settings))))))
+            :instruction (format nil "~A Pass profile and generation together for execution."
+                                 (intent-line intent config))))))
 
 (defun command-handler (key application &optional (value nil supplied-p))
-  (when (eq key :reload) (reload-settings))
   (let* ((conversation (host :application-conversation application))
-         (intent (current-intent conversation))
-         (config (settings)))
+         (failure nil)
+         (config (if (eq key :reload)
+                     (handler-case (reload-settings)
+                       (luna:usage-error (condition)
+                         (setf failure condition)
+                         (settings)))
+                     (settings)))
+         (intent (current-intent conversation config)))
     (when supplied-p
       (unless (member key '(:mode :profile)) (settings-error "Expected no arguments."))
-      (setf intent (set-conversation-settings (host :conversation-identifier conversation) key value)))
+      (set-conversation-settings (host :conversation-identifier conversation) key value)
+      (setf config (settings) intent (current-intent conversation config)))
     (let ((line (intent-line intent config)))
+      (when failure
+        (setf line (format nil "Reload rejected: ~A Previous settings active. ~A"
+                           (luna:error-message failure) line)))
       (when (member key '(:status :reload))
-        (setf line (format nil "~A Defaults: profile=~A mode=~(~A~). Profiles: ~{~A~^, ~}."
+        (setf line (format nil "~A Defaults: profile=~A intent=~(~A~). Profiles: ~{~A~^, ~}."
                            line (settings-profile config) (settings-mode config)
                            (mapcar #'profile-name (settings-profiles config)))))
       (host :application-present-document application (host :document-line line)))
@@ -94,7 +104,7 @@
 (defparameter *commands*
   '((luna-mode :mode "Show or set Luna intent (:read, :write, :admin, :reset)" "[MODE]")
     (luna-profile :profile "Show or select a configured Luna profile, or :reset" "[PROFILE]")
-    (luna-status :status "Show Luna intent, policy and available profiles")
+    (luna-status :status "Show Luna authentication, generation, intent, policy and profiles")
     (luna-reload :reload "Reload luna.sexp and show Luna status")))
 
 (defun install-commands ()

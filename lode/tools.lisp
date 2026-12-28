@@ -8,6 +8,8 @@
   (let ((operations (family-operations family)))
     (with-output-to-string (out)
       (format out "Luna ~A." family)
+      (when (equal family "access")
+        (write-string " Login and logout require admin policy. Login uses the operator-approved login INI." out))
       (dolist (class '(:read :write :admin))
         (let ((names (loop for op in operations when (eq class (luna:operation-class op))
                              collect (operation-name op))))
@@ -64,12 +66,22 @@
                                                         (lambda () (luna:controller-names client)))))
                (call-with-inputs profile inv (lambda (ready) (luna:execute client ready)))))))
 
-(defun run-operation (op profile args)
-  (if (and (eq :broker (profile-credential-source profile))
-           (member (luna:operation-path op) '(("access" "login") ("access" "logout")) :test #'equal))
-      (luna:encode-json (luna:obj "status" "denied" "detail" "Use luna-brokerctl to unlock or lock."))
-      (luna::operation-report op (lambda () (invoke op profile args))
-                              :profile (profile-name profile) :seconds *operation-seconds*)))
+(defun run-operation (op profile args &optional generation)
+  (luna::operation-report op (lambda () (invoke op profile args))
+                          :profile (profile-name profile) :generation generation
+                          :seconds *operation-seconds*))
+
+(defun dispatch-target (op profile generation)
+  ;; Autolith passes only tool arguments to defcommand. The explicit pair
+  ;; identifies the target (including directory, inputs and policy) within
+  ;; the snapshot. Once admitted, finish against it even if a reload follows.
+  (let ((config (settings)))
+    (unless (eql generation (settings-generation config))
+      (settings-error "Missing or stale Luna generation. Refresh Luna context before execution."))
+    (unless (stringp profile) (settings-error "Pass the profile from current Luna context."))
+    (let ((target (find-profile profile config)))
+      (luna:authorize-operation (luna:operation-path op) (profile-policy target))
+      target)))
 
 (defun dispatch (family arguments)
   (handler-case
@@ -78,14 +90,14 @@
         (unless (and (or (member help '(nil t :false))
                          (and (find-package :autolith) (host :json-false-p help)))
                      (or (null name) (stringp name)) (stringp args)
-                     (subsetp (luna:keys arguments) '("operation" "help" "profile" "args") :test #'equal))
+                     (subsetp (luna:keys arguments) '("operation" "help" "profile" "generation" "args") :test #'equal))
           (luna::usage-error "Invalid Luna parameters"))
         (when (eq help t)
           (return-from dispatch
             (luna:encode-json (if name (operation-help (resolve-operation family name)) (family-help family)))))
-        (let ((op (resolve-operation family name)) (target (find-profile profile)))
-          (luna:authorize-operation (luna:operation-path op) (profile-policy target))
-          (run-operation op target args)))
+        (let* ((op (resolve-operation family name)) (generation (luna:getv arguments "generation"))
+               (target (dispatch-target op profile generation)))
+          (run-operation op target args generation)))
     (luna:policy-denial (e) (luna:encode-json (luna:obj "status" "denied" "detail" (luna:error-message e))))
     (luna:usage-error (e) (luna:encode-json (luna:obj "status" "invalid" "detail" (luna:error-message e))))
     (error () "{\"status\":\"unknown\",\"detail\":\"Check operation state before retrying.\"}")))
@@ -100,7 +112,8 @@
                 ,(format nil "luna.~A help=true" family)
                 :parameters ((operation :string "Subcommand path, e.g. list or dns list.")
                              (help :boolean "Show family operations or one signature offline.")
-                             (profile :string "Required. Use the named connection in Luna context. Login and logout require an INI profile.")
+                             (profile :string "Required for execution. Use the profile in Luna context unless explicitly selecting another configured profile.")
+                             (generation :integer "Required for execution. Copy the generation from current Luna context.")
                              (args :string "JSON object string, default {}. Use help for local input references. Never send secrets or local paths."))
                 (arguments) (dispatch ,family arguments)))))
 

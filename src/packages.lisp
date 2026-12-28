@@ -10,6 +10,7 @@
            #:response #:make-response #:response-status #:response-body #:response-headers
            #:obj #:getv #:keys #:encode-json #:decode-json #:hostlist #:poll-job
            #:luna-error #:usage-error #:daemon-error #:transport-error #:error-status #:error-message
+           #:broker-authentication-not-implemented
            #:invocation #:make-invocation #:invocation-path #:invocation-args #:arg
            #:execute #:parse-cli #:run-cli #:main #:render-result
            #:result #:result-data #:result-view #:result-title #:result-fields #:result-rows

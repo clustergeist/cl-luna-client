@@ -1,6 +1,6 @@
 (in-package #:luna-lode)
 
-(defun fixture-ini (endpoint &optional ca (password ""))
+(defun fixture-ini (endpoint &optional ca (password "private-fixture"))
   (format nil "[API]~%ENDPOINT=~a~%USERNAME=fixture~%PASSWORD=~a~%PROTOCOL=https~%VERIFY_CERTIFICATE=yes~%~@[CA_FILE=~a~%~]"
           endpoint password ca))
 
@@ -13,7 +13,7 @@
 (defun test-named-node-views (profile)
   ;; Keep the real profile bindings while supplying a synthetic daemon reply.
   (let* ((data (luna::config-envelope "node" "n1" (luna:obj "name" "n1")))
-         (body (format nil "~a~%LUNA:200:{}" (luna:encode-json data)))
+         (body (format nil "HTTP/2 200~%~%~a" (luna:encode-json data)))
          (luna::*http-runner*
            (lambda (config)
              (assert (search "/config/node" config))
@@ -31,7 +31,7 @@
          (luna::*controller-directory* directory)
          (source (merge-pathnames "login.ini" directory))
          (east (merge-pathnames "east/" directory))
-         (native (make-profile :name "native" :policy :admin))
+         (native (make-profile :name "native" :policy :admin :directory (merge-pathnames "native/" directory)))
          (named (make-profile :name "east" :policy :admin :directory east
                               :inputs (list (cons "login" (namestring source)))))
          (calls nil) (status 201)
@@ -40,9 +40,8 @@
              (push config calls)
              (let ((login (search "/token" config)))
                (values (sb-ext:string-to-octets
-                        (format nil "~a~%LUNA:~d:{}"
-                                (if login (luna:encode-json (luna:obj "token" (fixture-token))) "{}")
-                                (if login status 401))) 0)))))
+                        (format nil "HTTP/2 ~d~%~%~a" (if login status 401)
+                                (if login (luna:encode-json (luna:obj "token" (fixture-token))) "{}"))) 0)))))
     (flet ((access (profile operation &optional username)
              (call-with-target profile
                                (luna:make-invocation :path (list "access" operation)
@@ -51,22 +50,15 @@
            (denied (function code)
              (assert (handler-case (progn (funcall function) nil)
                        (luna:daemon-error (e) (= code (luna:error-status e)))))))
-      (let* ((marker (symbol-name (gensym "FIXTURE-")))
-             (ini (fixture-ini "controller.invalid" nil (concatenate 'string marker "\"")))
-             (op (luna:find-operation '("access" "whoami"))))
-        (luna::http-private-write (luna::controller-ini) ini)
-        (let* ((text (run-operation op native "{}")) (reply (luna:decode-json text)))
-          (assert (equal "invalid" (luna:getv reply "status")))
-          (assert (not (search marker text)))))
+      ;; Neither an unconfigured controller nor a personal account is a
+      ;; fallback, even for a profile called "native".
       (luna::http-private-write (luna::controller-ini) (fixture-ini "controller.invalid"))
       (luna::http-private-write source (fixture-ini "east.invalid"))
       (assert (handler-case (progn (access native "login") nil) (luna:luna-error () t)))
       (assert (handler-case (progn (access named "login" "other") nil) (luna:luna-error () t)))
-      (assert (handler-case (progn (access named "whoami") nil) (input-required () t)))
+      (assert (handler-case (progn (access named "whoami") nil) (luna:luna-error () t)))
+      (assert (handler-case (progn (access native "whoami") nil) (luna:luna-error () t)))
       (assert (null calls))
-      (denied (lambda () (access native "whoami")) 401)
-      (assert (= 2 (length calls)))
-      (assert (every (lambda (config) (search "https://controller.invalid/" config)) calls))
       (assert (typep (access named "login" "fixture") 'luna:result))
       (assert (search "https://east.invalid/token" (first calls)))
       (test-named-node-views named)
@@ -81,14 +73,18 @@
       (assert (= 2 (length calls)))
       (assert (search "https://east.invalid/operation" (first calls)))
       (assert (search "x-access-tokens:" (first calls)))
-      (denied (lambda () (access native "whoami")) 403)
-      (assert (search "https://personal.invalid/token" (first calls)))
-      (assert (= 3 (length calls)))
+      (assert (handler-case (progn (access native "whoami") nil) (luna:luna-error () t)))
       (assert (typep (access named "logout") 'luna:result))
-      (assert (not (probe-file (merge-pathnames "luna.ini" east))))
+      (assert (probe-file (merge-pathnames "luna.ini" east)))
       (assert (not (probe-file (merge-pathnames "token" east))))
+      (assert (not (probe-file (merge-pathnames "token.meta" east))))
+      (assert (handler-case (progn (access named "login") nil) (luna:luna-error () t)))
+      (assert (= 2 (length calls)))
+      (setf status 201)
+      (luna::http-private-write source (fixture-ini "east.invalid"))
+      (assert (typep (access named "login") 'luna:result))
       (assert (probe-file (luna::personal-ini)))
-      (assert (probe-file (merge-pathnames "token.txt" directory)))
+      (assert (not (probe-file (merge-pathnames "token.txt" directory))))
       (assert (= 3 (length calls))))))
 
 (defun call-with-loopback-server (directory function)
@@ -127,13 +123,20 @@
                 (luna::http-private-write (merge-pathnames path web)
                                           (format nil "HTTP/1.0 ~d Fixture~c~c~c~c~a" status
                                                   #\Return #\Newline #\Return #\Newline body))))
+         (sb-posix:chmod ca #o644)
          (serve "version" 200 "{}")
          (luna::http-private-write ini (fixture-ini endpoint))
          (assert (handler-case (progn (get-path "/version") nil) (luna:transport-error () t)))
          (luna::http-private-write ini (fixture-ini endpoint ca))
-         (luna::http-private-write (merge-pathnames "token" directory) (fixture-token))
          (assert (= 200 (luna:response-status (get-path "/version"))))
          (dolist (status '(401 403))
+           ;; Seed each case independently. A 401 invalidates the cache.
+           (luna::call-with-configured-profile
+            profile
+            (lambda ()
+              (let ((api (luna:getv (luna::read-ini ini) "API")))
+                (luna::call-with-profile-trust
+                 api (lambda () (luna::save-profile-token api (fixture-token)))))))
            (serve "denied" status "{}")
            (assert (handler-case (progn (get-path "/denied") nil)
                      (luna:daemon-error (e) (= status (luna:error-status e))))))

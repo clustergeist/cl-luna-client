@@ -1,5 +1,10 @@
 (in-package #:luna)
 
+(defmacro with-test-directory ((directory) &body body)
+  `(let ((,directory (uiop:ensure-directory-pathname
+                      (sb-posix:mkdtemp (copy-seq "/tmp/luna-test-XXXXXX")))))
+     (unwind-protect (progn ,@body)
+       (uiop:delete-directory-tree ,directory :validate t))))
 (defun test-core ()
   (assert (equal '("name" "empty" "flag") (keys (obj "name" "demo" "empty" "" "absent" nil "flag" :false))))
   (assert (notany #'truth (list nil :null :false "" #() (obj) 0)))
