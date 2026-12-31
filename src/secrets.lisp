@@ -184,6 +184,11 @@
           ((and allow-missing (= 404 status)) nil)
           (t (error 'daemon-error :status status :message (response-message reply))))))
 
+(defun unfiltered-editor-body (response)
+  (when (response-filtered response)
+    (fail "Cannot edit a broker-filtered document"))
+  (response-body response))
+
 (defun profile-file-write (client inv uri name filename add)
   ;; Python probes the profile before checking for a duplicate on addfile.
   (let* ((present (and add (profile-preflight client uri :allow-missing t)))
@@ -194,6 +199,8 @@
     (when (and add previous) (fail "File ~a is already in profile ~a" filename name))
     (unless (or add previous)
       (fail "File ~a is not in profile ~a. Use addfile to create it" filename name))
+    (when (and (not add) (eq t (arg inv "content")))
+      (unfiltered-editor-body response))
     (let ((payload (profile-file-payload inv filename previous)))
       (if add
           (dolist (key '("path" "content"))
@@ -252,7 +259,9 @@
     (when (and add existing) (fail "~a already present in ~a" secret entity))
     (unless (or add clone existing) (fail "Kindly add the ~a first in ~a" secret entity))
     (let* ((source (when (and (eq t (arg inv "content")) (not add))
-                     (getv (if clone (api client :get uri) (response-body existing)) "config" "secrets" scope)))
+                     (getv (unfiltered-editor-body
+                            (if clone (nth-value 1 (api client :get uri)) existing))
+                           "config" "secrets" scope)))
            (previous (find secret (items (if cluster source (getv source name)))
                            :key (lambda (entry) (getv entry "name")) :test #'equal))
            (payload (profile-file-payload inv secret previous))

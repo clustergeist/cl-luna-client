@@ -2,12 +2,20 @@ SBCL ?= sbcl
 PREFIX ?= /usr/local
 LOAD = $(SBCL) --no-sysinit --no-userinit --non-interactive --eval '(require :asdf)' --eval '(asdf:load-asd (truename "cl-luna-client.asd"))'
 
-.PHONY: all test integration check check-daemon check-inventory install clean
+.PHONY: all test integration check check-daemon check-inventory install install-broker clean
 all: build/luna
 
 build/luna: cl-luna-client.asd $(wildcard src/*.lisp) data/grammar.json
 	mkdir -p build
 	$(LOAD) --eval '(asdf:load-system :cl-luna-client/cli)' \
+	  --eval '(sb-ext:save-lisp-and-die "$@" :executable t :save-runtime-options t :toplevel (function luna:main))'
+
+# ASDF must be able to find clustergeist-broker/client for this variant.
+build/luna-broker: cl-luna-client.asd $(wildcard src/*.lisp) data/grammar.json
+	mkdir -p build
+	$(LOAD) --eval '(asdf:load-system :cl-luna-client/cli)' \
+	  --eval '(asdf:load-system :cl-luna-client/broker-adapter)' \
+	  --eval '(setf luna:*broker* (luna:make-broker-adapter))' \
 	  --eval '(sb-ext:save-lisp-and-die "$@" :executable t :save-runtime-options t :toplevel (function luna:main))'
 
 test:
@@ -51,5 +59,9 @@ install: build/luna
 	install -Dm755 $< $(DESTDIR)$(PREFIX)/bin/luna
 	install -Dm644 completions/luna $(DESTDIR)$(PREFIX)/share/bash-completion/completions/luna
 
+install-broker: build/luna-broker
+	install -Dm755 $< $(DESTDIR)$(PREFIX)/bin/luna
+	install -Dm644 completions/luna $(DESTDIR)$(PREFIX)/share/bash-completion/completions/luna
+
 clean:
-	rm -f build/luna
+	rm -f build/luna build/luna-broker

@@ -98,10 +98,8 @@
   (check-options options '(:auth :mode :profiles))
   (let ((auth (getf options :auth)) (mode (getf options :mode :read)))
     (check-options auth '(:mode :default-profile))
-    (case (getf auth :mode)
-      (:broker (error 'broker-authentication-not-implemented))
-      (:native)
-      (otherwise (settings-error "Expected :auth mode :native or :broker.")))
+    (unless (member (getf auth :mode) '(:native :broker))
+      (settings-error "Expected :auth mode :native or :broker."))
     (unless (member mode '(:read :write :admin)) (settings-error "Invalid Luna mode."))
     (let* ((default (public-name (getf auth :default-profile)))
            (entries (getf options :profiles (list (list default)))))
@@ -116,7 +114,7 @@
           (settings-error "Duplicate Luna profile or credential directory."))
         ;; Check physical aliases only inside an authorized operation.
         (dolist (profile profiles) (setf (profile-stores profile) stores))
-        (make-settings :auth-mode :native :mode mode :profile default :profiles profiles)))))
+        (make-settings :auth-mode (getf auth :mode) :mode mode :profile default :profiles profiles)))))
 
 (defun call-with-configured-profile (profile thunk &key create)
   (let ((*configured-stores* (profile-stores profile)))

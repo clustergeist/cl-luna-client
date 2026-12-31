@@ -2,7 +2,7 @@
 
 ~cl-luna-client~ is a Common Lisp client for the [[https://github.com/clustervision/luna2-daemon][Luna 2 daemon]], the provisioning service in [[https://github.com/clustervision/trinityX][TrinityX]]. Use it to inspect compute nodes, manage OS images and control node power from the ~luna~ command line, Lisp or an [[https://github.com/lambda-symbolics/autolith][Autolith]] conversation.
 
-Start with “Get the source”, then go directly to “Command line”, “Common Lisp” or “Autolith Lode”. You can try each interface offline. For live requests you need a controller and native Luna credentials.
+Start with “Get the source”, then go directly to “Command line”, “Common Lisp” or “Autolith Lode”. You can try each interface offline. For live requests you need a controller and either native Luna credentials or an enrolled Clustergeist Broker profile.
 
 * Version support
 
@@ -36,9 +36,18 @@ Expect ~usage: luna node list~ and options including ~--raw~ and ~--csv~. Repeat
 source "$HOME/.local/luna-cl/share/bash-completion/completions/luna"
 #+end_src
 
+For broker authentication, install the [[https://github.com/clustergeist/clustergeist-broker][Clustergeist Broker]] source and make its ASDF system discoverable. For example, with a sibling checkout at ~../clustergeist-broker/~:
+
+#+begin_src sh
+CL_SOURCE_REGISTRY="$(pwd)/../clustergeist-broker/:" make install-broker PREFIX="$HOME/.local/luna-cl"
+luna --help
+#+end_src
+
+This builds and installs a broker-enabled executable in place of the native executable. The normal ~make install~ does not require the broker library. The broker-enabled executable uses ~/run/clustergeist-broker/broker.sock~ and does not configure peer verification. Deployments requiring another socket or peer verification can use the trusted Lisp adapter. Configure and unlock the matching broker profile as described under “Clustergeist Broker”, then use the same commands in “Inspect nodes”.
+
 ** Connect to a controller
 
-Run ~luna --help~ to see the selected profile and policy offline. If you already have credentials for the intended controller, skip to “Inspect nodes”. Even without flags, the CLI uses the default profile in =~/.config/luna/luna.sexp= if that file exists.
+Run ~luna --help~ to see the selected profile and policy offline. For broker authentication, configure the profile under “Clustergeist Broker” and skip to “Inspect nodes”. For native authentication, if you already have credentials for the intended controller, skip to “Inspect nodes”. Even without flags, the CLI uses the default profile in =~/.config/luna/luna.sexp= if that file exists.
 
 For a new connection, ask your administrator for the controller's certificate hostname, port, your username and any private CA certificate. Create =~/.config/luna/luna.sexp= with the following contents. Replace ~east~ throughout if you choose a different name. Use ~:admin~ temporarily because local login and logout require it, even with a read-only Luna account.
 
@@ -153,9 +162,21 @@ Before restarting Autolith, save this required ~luna.sexp~ beside ~init.lisp~. T
 
 Restart Autolith. If your release requires explicit installation, enter ~(lode.install :system "luna")~ at the Autolith prompt. Enter ~(luna-status)~ and look for ~auth=native profile=east~, a generation number and ~intent=read policy=read~. You can now ask Autolith to list the available node operations without contacting Luna.
 
+For broker mode, make the broker source discoverable to ASDF, and load the Lode and adapter before activation. Add the following to ~init.lisp~ after the declaration above, replacing the broker path with its checkout directory:
+
+#+begin_src lisp
+(pushnew #P"/path/to/clustergeist-broker/" asdf:*central-registry* :test #'equal)
+(asdf:load-system "luna")
+(asdf:load-system "cl-luna-client/broker-adapter")
+(setf (symbol-value (find-symbol "*BROKER*" "LUNA-LODE"))
+      (funcall (find-symbol "MAKE-BROKER-ADAPTER" "LUNA")))
+#+end_src
+
+Set ~:auth~ to broker mode as shown under “Clustergeist Broker”. The adapter defaults to ~/run/clustergeist-broker/broker.sock~. To use a different socket or verify the peer, pass ~:socket-path~ or ~:verify-peer~ to ~luna:make-broker-adapter~. These are trusted Lisp settings, not Luna profile settings.
+
 ** Query a controller
 
-Use a read-only Luna account. Autolith runs as your Unix user and can read your credentials. If you logged in with the CLI under profile ~east~, you can reuse its INI. Otherwise, create =~/.luna/profiles/east/= with mode 0700 and ~luna.ini~ inside it with mode 0600. Enter these values locally, replacing the endpoint, CA path, username and password. Omit ~CA_FILE~ for system trust.
+For native mode, use a read-only Luna account. Autolith runs as your Unix user and can read your credentials. If you logged in with the CLI under profile ~east~, you can reuse its INI. Otherwise, create =~/.luna/profiles/east/= with mode 0700 and ~luna.ini~ inside it with mode 0600. Enter these values locally, replacing the endpoint, CA path, username and password. Omit ~CA_FILE~ for system trust. For broker mode, enroll and unlock the broker profile instead.
 
 #+begin_example
 [API]
@@ -198,9 +219,35 @@ For multiple controllers, include the default in ~:profiles~. Choose distinct na
             (:lab :policy :write :directory "/home/alice/.luna/lab/")))
 #+end_src
 
-Replace the example absolute directory or omit ~:directory~ for =~/.luna/profiles/<name>/=. Keep credentials out of ~luna.sexp~. Configured profiles require verified HTTPS and never fall back to personal or controller credentials.
+For native mode, replace the example absolute directory or omit ~:directory~ for =~/.luna/profiles/<name>/=. Keep credentials out of ~luna.sexp~. Configured native profiles require verified HTTPS and never fall back to personal or controller credentials.
 
-Broker authentication is not implemented. With ~:auth (:mode :broker :default-profile "east")~, settings validation signals ~luna:broker-authentication-not-implemented~ before credential access. The CLI exits with status 2 and initial Lode activation fails.
+** Clustergeist Broker
+
+[[https://github.com/clustergeist/clustergeist-broker][Clustergeist Broker]] holds credentials and authenticates requests on behalf of the client. Enroll and unlock the broker profile separately, and grant the client access to its socket. The Luna profile name, normalized to lowercase as described above, must match the broker profile name. In the CLI or Lode settings, use:
+
+#+begin_src lisp
+(:auth (:mode :broker :default-profile "east")
+ :profiles ((:east :policy :read)))
+#+end_src
+
+Luna's local ~access login~ and ~access logout~ commands are unavailable in broker mode. Manage the broker session through the broker. Local Luna operation policies still apply; the broker enforces its own profile policy. Broker-filtered results are partial. A filtered document cannot be used as the source for an editor replacement.
+
+A broker password-login definition matching Luna's source has this shape. Review the response policy for your deployment before enrollment. It requires a Luna daemon that returns a fresh JWT with an expiry claim in ~token~; compatibility with a particular daemon must be verified.
+
+#+begin_src json
+{
+  "version": 3,
+  "label": "Luna",
+  "credential": {
+    "kind": "password-login", "expiry": "jwt", "path": "/token",
+    "usernameField": "username", "passwordField": "password", "tokenField": "token"
+  },
+  "inject": [{"header": "x-access-tokens", "value": "{secret}"}],
+  "response": {"issuedTokens": [["token"]]}
+}
+#+end_src
+
+The broker adapter uses a 120-second socket deadline and the broker's 30-second upstream exchange limit, subject to shorter enclosing deadlines. Luna's per-request timeout does not configure these limits. The Lode operation budget prevents starting another request after expiry but does not interrupt a running broker call. A transport failure can leave the upstream outcome uncertain, including for GET requests that change state; inspect the target before retrying.
 
 Use a local filesystem with locking. Avoid symlinks. Settings and parent directories should belong to you or root and exclude group and other writes. Keep credential directories private (0700) and files owner-only (0600). Leave ~token~ and ~token.meta~ together: the cache binds the token to the endpoint, CA trust and username. A mismatch requires fresh authentication.
 

@@ -1,0 +1,31 @@
+(in-package #:luna)
+
+(defun make-broker-adapter (&key (socket-path "/run/clustergeist-broker/broker.sock")
+                                 verify-peer (send #'clustergeist-broker:request))
+  "Return a trusted callback using the broker wire client."
+  (lambda (profile request)
+    (let ((headers (when (request-headers request)
+                     (loop for key being the hash-keys of (request-headers request)
+                             using (hash-value value) collect (cons key value))))
+          (body (request-body request)))
+      (when body (push (cons "Content-Type" "application/json") headers))
+      (multiple-value-bind (status wire-headers bytes filtered)
+          (handler-case
+              (funcall send socket-path profile (string-upcase (symbol-name (request-method request)))
+                       (http-url "" request) :headers headers
+                       :body (when body (sb-ext:string-to-octets (encode-json body) :external-format :utf-8))
+                       :verify-peer verify-peer)
+            (error () (error 'transport-error
+                             :message "Broker transport failed; an upstream effect may have occurred")))
+        (observe-filtered filtered)
+        (let ((response-headers (make-hash-table :test 'equal)))
+          (dolist (header wire-headers)
+            (push (cdr header) (gethash (string-downcase (car header)) response-headers)))
+          (maphash (lambda (key values)
+                     (setf (gethash key response-headers) (coerce (nreverse values) 'vector)))
+                   response-headers)
+          (let ((decoded (when (plusp (length bytes))
+                           (let ((text (ignore-errors (sb-ext:octets-to-string bytes :external-format :utf-8))))
+                             (if text (or (ignore-errors (decode-json text)) text) bytes)))))
+            (values (make-response :status status :headers response-headers :body decoded :filtered filtered)
+                    filtered)))))))

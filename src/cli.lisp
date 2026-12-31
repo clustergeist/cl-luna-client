@@ -59,48 +59,57 @@
                                    :optional (not (or file name))))))
       (values words (when config
                       (or (lookup-profile (or name (settings-profile config)) config)
-                          (usage-error "Unknown Luna profile")))))))
+                          (usage-error "Unknown Luna profile")))
+              (when config (settings-auth-mode config))))))
 
-(defun cli-profile-help (profile client policy)
+(defun cli-profile-help (profile client policy auth-mode)
   (format t "~&~%Profile selectors (place first, before --policy):
   --profile-file FILE   Use FILE instead of ~~/.config/luna/luna.sexp.
   --profile NAME        Override the file's default profile.
 Without selectors, use the default profile if the file exists, otherwise
-use native Luna discovery. Configured profiles require verified HTTPS.
-Use --policy to lower a configured ceiling. Login and logout require admin.
+use native Luna discovery. Native configured profiles require verified HTTPS.
+Use --policy to lower a configured ceiling. Native login and logout require admin.
 Run with --help after selectors to check the selection without connecting.~%")
-  (cond (profile (format t "~&Authentication: native, profile: ~A" (profile-name profile)))
+  (cond (profile (format t "~&Authentication: ~(~A~), profile: ~A" auth-mode (profile-name profile)))
         (client (format t "~&Supplied client"))
         (t (format t "~&Native Luna discovery")))
   (format t ", effective policy: ~(~A~)~%" policy))
 
-(defun run-cli-command (argv profile client validate &optional store-open)
+(defun run-cli-command (argv profile client validate auth-mode &optional store-open)
   (let ((*diagnostic-level* nil) (connection client) effective descriptor
         (*read-display-preferences* (and (not client) *read-display-preferences*)))
     (labels ((policy (requested)
                (if profile (narrow-policy (profile-policy profile) requested)
                    (cli-effective-policy client requested)))
              (check-operation (path requested)
+               (when (and (eq auth-mode :broker)
+                          (member path '(("access" "login") ("access" "logout")) :test #'equal))
+                 (usage-error "Login and logout are controlled by the broker"))
                (setf effective (policy requested)
                      descriptor (unless (cli-prefix-children path)
                                   (authorize-operation path effective))))
              (connect ()
                (or connection
-                   (setf connection (http-client :policy effective :progress #'cli-progress))))
+                   (setf connection (if (eq auth-mode :broker)
+                                        (make-broker-client :profile (profile-name profile)
+                                                            :broker *broker* :policy effective
+                                                            :progress #'cli-progress)
+                                        (http-client :policy effective :progress #'cli-progress)))))
              (controllers ()
                ;; These two commands need authorized discovery during parsing.
                ;; Finish parsing and dispatch under the same store lock.
-               (when (and profile (not store-open))
+               (when (and profile (not store-open) (not (eq auth-mode :broker)))
                  (return-from run-cli-command
                    (call-with-configured-profile
-                    profile (lambda () (run-cli-command argv profile client validate t)))))
+                    profile (lambda () (run-cli-command argv profile client validate auth-mode t)))))
                (handler-case (controller-names (connect))
                  (luna-error (e) (when (or profile (eql 500 (error-status e))) (error e)) nil)))
              (dispatch (inv local)
                (unless (or client profile) (log-invocation inv))
                (if local
                    (setf connection (make-client :policy effective))
-                   (progn (connect) (when validate (validate-daemon connection))))
+                   (progn (connect) (when (and validate (not (eq auth-mode :broker)))
+                                      (validate-daemon connection))))
                (render-result (execute connection inv :policy effective))))
       (multiple-value-bind (inv requested)
           (parse-cli argv :controllers #'controllers :check-operation #'check-operation)
@@ -108,7 +117,7 @@ Run with --help after selectors to check the selection without connecting.~%")
           ((result-p inv)
            (render-result inv)
            (when (equal (result-message inv) (getv *grammar* "help"))
-             (cli-profile-help profile client (policy requested))))
+            (cli-profile-help profile client (policy requested) auth-mode)))
           ((null descriptor) (render-result (cli-prefix inv)))
           (t
            (let* ((path (operation-path descriptor))
@@ -116,24 +125,30 @@ Run with --help after selectors to check the selection without connecting.~%")
                   (local (or login (equal path '("access" "logout")))))
              (when (and local client)
                (usage-error "Login and logout require a credential store, not a supplied client"))
-             (if (and profile (not store-open))
+            (if (and profile (not store-open) (not (eq auth-mode :broker)))
                  (call-with-configured-profile profile (lambda () (dispatch inv local)) :create login)
                  (dispatch inv local)))))
         0))))
 
 (defun run-cli (argv &key client (validate t))
   "Run an argv list (excluding program name). Return exit status, never terminate the caller."
-  (handler-case
-      (multiple-value-bind (words profile) (cli-profile-options argv client)
-        (run-cli-command words profile client validate))
-    (usage-error (e) (format *error-output* "~A~&" e) 2)
-    (luna-error (e)
-      (let ((message (error-message e)))
-        (format *error-output* "~A~:[.~;~]~&" message (or (find #\Newline message)
-                                                           (uiop:string-suffix-p message "."))))
-      1)
-    (file-error () (format *error-output* "File error.~%") 1)
-    (sb-sys:interactive-interrupt () (format *error-output* "~%Keyboard Interrupted~%") 1)))
+  (let ((filtered nil) (observer *filtered-observer*))
+    (let ((*filtered-observer* (lambda (flag)
+                                 (when flag (setf filtered t))
+                                 (when observer (funcall observer flag)))))
+      (unwind-protect
+           (handler-case
+               (multiple-value-bind (words profile auth-mode) (cli-profile-options argv client)
+                 (run-cli-command words profile client validate auth-mode))
+             (usage-error (e) (format *error-output* "~A~&" e) 2)
+             (luna-error (e)
+               (let ((message (error-message e)))
+                 (format *error-output* "~A~:[.~;~]~&" message (or (find #\Newline message)
+                                                                    (uiop:string-suffix-p message "."))))
+               1)
+             (file-error () (format *error-output* "File error.~%") 1)
+             (sb-sys:interactive-interrupt () (format *error-output* "~%Keyboard Interrupted~%") 1))
+        (when filtered (format *error-output* "Broker returned filtered data; results may be partial.~%"))))))
 
 (defun main ()
   (restart-case

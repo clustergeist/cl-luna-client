@@ -46,5 +46,6 @@
       (with-open-file (out file :direction :output)
         (prin1 '(:auth (:mode :broker :default-profile "homelab")) out))
       (sb-posix:chmod file #o600)
-      (assert (handler-case (progn (load-settings file) nil)
-                (broker-authentication-not-implemented (e) (typep e 'usage-error)))))))
+      (let ((config (load-settings file)))
+        (assert (eq :broker (settings-auth-mode config)))
+        (assert (equal "homelab" (settings-profile config)))))))

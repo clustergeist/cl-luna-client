@@ -111,7 +111,7 @@
 (defun message-result (string) (make-result :view :message :message string))
 
 (defstruct (request (:print-object print-request)) method path body query (timeout 20) headers)
-(defstruct (response (:print-object print-response)) status body headers)
+(defstruct (response (:print-object print-response)) status body headers filtered)
 
 (defun print-request (request stream)
   (print-unreadable-object (request stream :type t)))
@@ -134,6 +134,34 @@
   "Construct a client with a transport, optional progress callback and policy ceiling."
   (make-instance 'client :transport transport :sleep-function sleep-function
                          :progress progress :policy policy))
+
+(defvar *broker* nil "Trusted broker callback used by the CLI.")
+(defvar *filtered-observer* nil "Called with true as soon as filtered metadata is available.")
+
+(defun observe-filtered (filtered)
+  (when (and filtered *filtered-observer*) (funcall *filtered-observer* t)))
+
+(defun make-broker-client (&key profile broker progress (policy +default-policy+))
+  "Construct a client using trusted BROKER, called with PROFILE and a request."
+  (unless (functionp broker)
+    (usage-error "Broker mode requires a configured broker callback"))
+  (make-client :policy policy :progress progress
+               :transport (lambda (request)
+                            (let ((observed nil) (observer *filtered-observer*))
+                              (let ((*filtered-observer* (lambda (flag)
+                                                           (when flag (setf observed t))
+                                                           (when observer (funcall observer flag)))))
+                                (multiple-value-bind (response filtered)
+                                    (handler-case (funcall broker profile request)
+                                      (luna-error (condition) (error condition))
+                                      (error () (error 'transport-error
+                                                       :message "Broker transport failed; an upstream effect may have occurred")))
+                                  (when (and (response-p response) (response-filtered response))
+                                    (setf filtered t))
+                                  (when (and filtered (not observed)) (observe-filtered t))
+                                  (when (and filtered (response-p response))
+                                    (setf (response-filtered response) t))
+                                  response))))))
 
 (defvar *operation-deadline* nil
   "Optional internal real time cutoff for starting another request or poll delay.")

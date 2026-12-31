@@ -15,6 +15,16 @@
                              (:file "grammar") (:file "report"))))
   :in-order-to ((asdf:test-op (asdf:test-op "cl-luna-client/tests"))))
 
+(asdf:defsystem "cl-luna-client/broker-adapter"
+  :depends-on ("cl-luna-client" "clustergeist-broker/client")
+  :components ((:file "src/broker-adapter"))
+  :in-order-to ((asdf:test-op (asdf:test-op "cl-luna-client/broker-adapter-tests"))))
+
+(asdf:defsystem "cl-luna-client/broker-adapter-tests"
+  :depends-on ("cl-luna-client/broker-adapter")
+  :components ((:file "tests/broker-adapter"))
+  :perform (asdf:test-op (op component) (uiop:symbol-call :luna :test-broker-adapter)))
+
 (asdf:defsystem "cl-luna-client/cli"
   :depends-on ("cl-luna-client")
   :serial t

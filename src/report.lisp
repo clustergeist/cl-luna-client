@@ -25,7 +25,8 @@
 
 (defun operation-report (op thunk &key profile generation (seconds 600))
   "Encode an authorized operation's sanitized result and typed job events as JSON."
-  (let* ((info (operation-info op)) (rows nil) (failed nil) (succeeded nil)
+  (let* ((info (operation-info op)) (rows nil) (failed nil) (succeeded nil) (filtered nil)
+         (*filtered-observer* (lambda (flag) (when flag (setf filtered t))))
          (*operation-deadline* (+ (get-internal-real-time) (* seconds internal-time-units-per-second)))
          (*diagnostic-level* nil)
          (*standard-input* (make-string-input-stream "")) (*error-output* (make-broadcast-stream))
@@ -40,7 +41,8 @@
     (setf (gethash "profile" info) profile)
     (when generation (setf (gethash "generation" info) generation))
     (labels ((report (status &optional detail)
-               (setf (gethash "status" info) status)
+               (setf (gethash "status" info) (if (and filtered (equal status "ok")) "partial" status))
+               (when filtered (setf (gethash "filtered" info) t))
                (when detail (setf (gethash "detail" info) detail))
                (when rows (setf (gethash "outcomes" info) (coerce (reverse rows) 'vector)))
                (encode-json info)))

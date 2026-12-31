@@ -6,4 +6,4 @@
                 #:make-profile #:profile-name #:profile-policy #:profile-inputs #:profile-directory
                 #:settings-auth-mode #:settings-generation
                 #:input-required #:operation-info #:operation-name)
-  (:export #:activate #:conversation-settings #:set-conversation-settings))
+  (:export #:activate #:conversation-settings #:set-conversation-settings #:*broker*))

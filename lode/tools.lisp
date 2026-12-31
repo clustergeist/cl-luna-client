@@ -53,7 +53,7 @@
 (defvar *target-function* 'call-with-target "Dynamically bind a mock client provider for tests.")
 (defvar *operation-seconds* 600)
 
-(defun invoke (op profile args)
+(defun invoke (op profile args &optional (mode :native))
   (let* ((path (luna:operation-path op))
          (dynamic (member path '(("cluster" "change") ("network" "change")) :test #'equal))
          (inv (if dynamic (luna:make-invocation :path path) (luna:structured-invocation op args))))
@@ -64,10 +64,11 @@
                (when dynamic
                  (setf inv (luna:structured-invocation op args :controllers
                                                         (lambda () (luna:controller-names client)))))
-               (call-with-inputs profile inv (lambda (ready) (luna:execute client ready)))))))
+               (call-with-inputs profile inv (lambda (ready) (luna:execute client ready))))
+             mode)))
 
-(defun run-operation (op profile args &optional generation)
-  (luna::operation-report op (lambda () (invoke op profile args))
+(defun run-operation (op profile args &optional generation (mode :native))
+  (luna::operation-report op (lambda () (invoke op profile args mode))
                           :profile (profile-name profile) :generation generation
                           :seconds *operation-seconds*))
 
@@ -81,7 +82,7 @@
     (unless (stringp profile) (settings-error "Pass the profile from current Luna context."))
     (let ((target (find-profile profile config)))
       (luna:authorize-operation (luna:operation-path op) (profile-policy target))
-      target)))
+      (values target (settings-auth-mode config)))))
 
 (defun dispatch (family arguments)
   (handler-case
@@ -95,9 +96,14 @@
         (when (eq help t)
           (return-from dispatch
             (luna:encode-json (if name (operation-help (resolve-operation family name)) (family-help family)))))
-        (let* ((op (resolve-operation family name)) (generation (luna:getv arguments "generation"))
-               (target (dispatch-target op profile generation)))
-          (run-operation op target args generation)))
+        (let ((op (resolve-operation family name)) (generation (luna:getv arguments "generation")))
+          (multiple-value-bind (target mode) (dispatch-target op profile generation)
+            (when (and (eq mode :broker)
+                       (member (luna:operation-path op) '(("access" "login") ("access" "logout")) :test #'equal))
+              (luna::usage-error "Broker sessions are managed by the broker, not Luna login or logout."))
+            (when (and (eq mode :broker) (not (functionp *broker*)))
+              (luna::usage-error "Broker mode requires a configured broker callback."))
+            (run-operation op target args generation mode))))
     (luna:policy-denial (e) (luna:encode-json (luna:obj "status" "denied" "detail" (luna:error-message e))))
     (luna:usage-error (e) (luna:encode-json (luna:obj "status" "invalid" "detail" (luna:error-message e))))
     (error () "{\"status\":\"unknown\",\"detail\":\"Check operation state before retrying.\"}")))

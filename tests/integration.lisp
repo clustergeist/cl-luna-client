@@ -159,7 +159,7 @@
       (with-open-file (out settings :direction :output)
         (write-line "(:auth (:mode :broker :default-profile :lab))" out))
       (sb-posix:chmod settings #o600)
-      (run-case '("node" "list") nil :exit 2 :stderr "Broker authentication")
+      (run-case '("node" "list") nil :exit 2 :stderr "Broker mode requires a configured broker callback")
       (run-case nil nil :completion "luna node show nod")
       (delete-file settings)
       (check-cache))
