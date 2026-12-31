@@ -10,6 +10,8 @@
   (:default-initargs :message "Broker authentication is not implemented in this client."))
 (define-condition daemon-error (luna-error) ())
 (define-condition transport-error (luna-error) ())
+(define-condition broker-locked (luna-error) ()
+  (:default-initargs :message "Broker profile is locked; check the target state before retrying."))
 
 (define-condition policy-denial (luna-error)
   ((path :initarg :path :reader policy-denial-path)

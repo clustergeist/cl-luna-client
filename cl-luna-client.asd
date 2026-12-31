@@ -21,7 +21,7 @@
   :in-order-to ((asdf:test-op (asdf:test-op "cl-luna-client/broker-adapter-tests"))))
 
 (asdf:defsystem "cl-luna-client/broker-adapter-tests"
-  :depends-on ("cl-luna-client/broker-adapter")
+  :depends-on ("cl-luna-client/broker-adapter" "clustergeist-broker")
   :components ((:file "tests/broker-adapter"))
   :perform (asdf:test-op (op component) (uiop:symbol-call :luna :test-broker-adapter)))
 

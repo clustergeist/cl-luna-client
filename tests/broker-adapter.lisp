@@ -35,6 +35,15 @@
     (assert (= count 6))
     (assert (handler-case (progn (make-broker-client :profile "east") nil) (usage-error () t)))
     (test-broker-operation-reports)
+    (let* ((adapter (make-broker-adapter :send (lambda (&rest args)
+                                                (declare (ignore args))
+                                                (error 'clustergeist-broker:broker-error :code "sensitive-value"))))
+           (client (make-broker-client :profile "east" :broker adapter))
+           (op (%make-operation '("luna" "node" "list") :read nil))
+           (report (operation-report op (lambda () (request client :get "/")) :profile "east")))
+      (assert (search "unknown" report))
+      (assert (not (search "sensitive-value" report))))
+    (test-locked-broker-report)
     t))
 
 (defun test-broker-operation-reports ()
@@ -69,3 +78,41 @@
       (let ((report (run)))
         (assert (getv report "filtered"))
         (assert (equal "unknown" (getv report "status")))))))
+
+(defun test-locked-broker-report ()
+  ;; Exercise the real broker's locked session check and wire protocol.
+  (let* ((directory (sb-posix:mkdtemp "/tmp/luna-locked-XXXXXX"))
+         (path (concatenate 'string directory "/socket"))
+         (listener (make-instance 'sb-bsd-sockets:local-socket :type :stream))
+         (registry (clustergeist-broker::make-registry))
+         (operation (%make-operation '("luna" "node" "list") :write nil))
+         (client (make-broker-client :profile "east" :broker (make-broker-adapter :socket-path path)))
+         (worker nil))
+    (unwind-protect
+         (progn
+           (sb-bsd-sockets:socket-bind listener path)
+           (sb-bsd-sockets:socket-listen listener 2)
+           (setf worker
+                 (sb-thread:make-thread
+                  (lambda ()
+                    (dotimes (i 2)
+                      (let ((peer (sb-bsd-sockets:socket-accept listener)))
+                        (unwind-protect
+                             (clustergeist-broker::serve-peer registry peer (sb-posix:getuid) nil i)
+                          (sb-bsd-sockets:socket-close peer)))))))
+           (dolist (succeeded '(nil t))
+             (let ((report (decode-json
+                            (operation-report operation
+                             (lambda ()
+                               (when succeeded (funcall *job-observer* :row "n1" "SUCCESS"))
+                               (request client :post "/config/node"))
+                             :profile "east"))))
+               (assert (equal (if succeeded "partial" "unknown") (getv report "status")))
+               (assert (search "locked" (getv report "detail")))
+               (assert (search "upstream effect may have occurred" (getv report "detail")))))
+           (sb-thread:join-thread worker)
+           (setf worker nil))
+      (when worker (sb-thread:terminate-thread worker))
+      (sb-bsd-sockets:socket-close listener)
+      (ignore-errors (sb-posix:unlink path))
+      (sb-posix:rmdir directory))))

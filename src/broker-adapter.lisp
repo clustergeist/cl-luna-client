@@ -15,6 +15,11 @@
                        (http-url "" request) :headers headers
                        :body (when body (sb-ext:string-to-octets (encode-json body) :external-format :utf-8))
                        :verify-peer verify-peer)
+            (clustergeist-broker:broker-error (condition)
+              (if (equal (clustergeist-broker:broker-error-code condition) "locked")
+                  (error 'broker-locked)
+                  (error 'transport-error
+                         :message "Broker transport failed; an upstream effect may have occurred")))
             (error () (error 'transport-error
                              :message "Broker transport failed; an upstream effect may have occurred")))
         (observe-filtered filtered)
