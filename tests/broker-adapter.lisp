@@ -72,7 +72,7 @@
       (setf filtered t status 500)
       (let ((report (run)))
         (assert (getv report "filtered"))
-        (assert (equal "failed" (getv report "status")))
+        (assert (equal "unknown" (getv report "status")))
         (assert (= 500 (getv report "http"))))
       (setf status 200 bytes 42)
       (let ((report (run)))

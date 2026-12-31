@@ -2,7 +2,7 @@ SBCL ?= sbcl
 PREFIX ?= /usr/local
 LOAD = $(SBCL) --no-sysinit --no-userinit --non-interactive --eval '(require :asdf)' --eval '(asdf:load-asd (truename "cl-luna-client.asd"))'
 
-.PHONY: all test integration check check-daemon check-inventory install install-broker clean
+.PHONY: all test test-broker integration check check-daemon check-inventory install install-broker clean
 all: build/luna
 
 build/luna: cl-luna-client.asd $(wildcard src/*.lisp) data/grammar.json
@@ -20,6 +20,10 @@ build/luna-broker: cl-luna-client.asd $(wildcard src/*.lisp) data/grammar.json
 
 test:
 	$(LOAD) --eval '(asdf:test-system :cl-luna-client)'
+
+# ASDF must also be able to find clustergeist-broker and its client.
+test-broker:
+	$(LOAD) --eval '(asdf:test-system :cl-luna-client/broker-adapter)'
 
 integration: build/luna
 	$(SBCL) --script tests/integration.lisp

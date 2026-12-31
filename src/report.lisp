@@ -25,7 +25,7 @@
 
 (defun operation-report (op thunk &key profile generation (seconds 600))
   "Encode an authorized operation's sanitized result and typed job events as JSON."
-  (let* ((info (operation-info op)) (rows nil) (failed nil) (succeeded nil) (filtered nil)
+  (let* ((info (operation-info op)) (rows nil) (failed nil) (succeeded nil) (filtered nil) (polling nil) (uncertain nil)
          (*filtered-observer* (lambda (flag) (when flag (setf filtered t))))
          (*operation-deadline* (+ (get-internal-real-time) (* seconds internal-time-units-per-second)))
          (*diagnostic-level* nil)
@@ -33,8 +33,10 @@
          (*job-observer*
            (lambda (event &optional value status)
              (ecase event
-               (:poll (when value (setf (gethash "request_id" info) value)))
-               (:failed (setf failed t))
+                (:poll (setf polling t) (when value (setf (gethash "request_id" info) value)))
+                (:complete (setf polling nil))
+                (:uncertain (setf uncertain t))
+                (:failed (setf failed t))
                (:row (push (obj "node" value "status" status) rows)
                      (cond ((equal status "FAILED") (setf failed t))
                            ((not (equal status "SKIPPED")) (setf succeeded t))))))))
@@ -48,9 +50,11 @@
                (encode-json info)))
       (handler-case
           (let* ((result (funcall thunk))
-                 (status (cond ((and failed succeeded) "partial") (failed "failed") (t "ok"))))
+                 (status (cond ((and uncertain succeeded) "partial") (uncertain "unknown")
+                               ((and failed succeeded) "partial") (failed "failed") (t "ok"))))
             (handler-case
-                (progn (setf (gethash "result" info) (result-value result)) (report status))
+                (progn (setf (gethash "result" info) (result-value result))
+                       (report status (when uncertain "Check the target and operation state before retrying.")))
               (error ()
                 (remhash "result" info)
                 (report status "Could not render the result. Do not repeat a mutation."))))
@@ -65,6 +69,9 @@
         (daemon-error (e)
           (let ((code (error-status e)))
             (when (typep code '(integer 100 599)) (setf (gethash "http" info) code))
-            (report (cond (succeeded "partial") ((member code '(401 403)) "denied") (t "failed")))))
-        (error () (report (cond (succeeded "partial") (failed "failed") (t "unknown"))
+            (if (or polling (typep code '(integer 500 599)))
+                (report (if succeeded "partial" "unknown")
+                        "An upstream effect may have occurred. Check the target and operation state before retrying.")
+                (report (cond (succeeded "partial") ((member code '(401 403)) "denied") (t "failed"))))))
+        (error () (report (cond (succeeded "partial") ((or polling uncertain) "unknown") (failed "failed") (t "unknown"))
                           "Check the target and operation state before retrying."))))))

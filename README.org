@@ -230,7 +230,7 @@ For native mode, replace the example absolute directory or omit ~:directory~ for
  :profiles ((:east :policy :read)))
 #+end_src
 
-Luna's local ~access login~ and ~access logout~ commands are unavailable in broker mode. Manage the broker session through the broker. Local Luna operation policies still apply; the broker enforces its own profile policy. Broker-filtered results are partial. A filtered document cannot be used as the source for an editor replacement.
+Luna's local ~access login~ and ~access logout~ commands are unavailable in broker mode. Manage the broker session through the broker. Luna operation policies are enforced by the client, not by the broker: any process with socket access can issue other requests to the configured origin. Remote authorization depends on the upstream account. For read-only access, use a read-only upstream account or an independently enforced restriction. Broker-filtered results are partial. A filtered document cannot be used as the source for an editor replacement.
 
 A broker password-login definition matching Luna's source has this shape. Review the response policy for your deployment before enrollment. It requires a Luna daemon that returns a fresh JWT with an expiry claim in ~token~; compatibility with a particular daemon must be verified.
 
@@ -272,7 +272,7 @@ Load ~cl-luna-client/cli~ for ~luna:parse-cli~, ~luna:render-result~ and ~luna:r
 
 * Test and regenerate
 
-From the checkout root, run ~make test~ for the ASDF suites or ~make check~ to include CLI integration tests. Install ~libyaml-0.so.2~ for document tests and allow loopback sockets for integration. With Autolith installed, use ~make check-lode~ for mock and loopback TLS tests (curl and OpenSSL) and ~make check-host~ for the release lifecycle tests (Bash and ~bwrap~).
+From the checkout root, run ~make test~ for the ASDF suites or ~make check~ to include CLI integration tests. Install ~libyaml-0.so.2~ for document tests and allow loopback sockets for integration. For broker adapter tests, make the Clustergeist Broker ASDF systems available, then run ~make test-broker~. With Autolith installed, use ~make check-lode~ for mock and loopback TLS tests (curl and OpenSSL) and ~make check-host~ for the release lifecycle tests (Bash and ~bwrap~).
 
 To compare the grammar and fixtures with the reference CLI, check out ~555926c~ under ~luna-src/luna2-cli/~ and install its dependencies in a Python 3.14 environment. Run:
 

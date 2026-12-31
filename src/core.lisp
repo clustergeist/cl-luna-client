@@ -194,7 +194,7 @@
         "Invalid Luna daemon response")))
 
 (defun request (client method path &key body query (timeout 20))
-  "Trusted transport primitive. Preserve non-500 statuses; no operation policy is applied."
+  "Trusted transport primitive. Preserve non-500 statuses outside operations; no policy is applied."
   (check-operation-deadline)
   (let ((request (make-request :method method :path path :query query :body body
                                :headers (obj) :timeout timeout)))
@@ -206,8 +206,9 @@
                         (send-request (client-transport client) request))))
       (unless (and (response-p response) (typep (response-status response) '(integer 100 599)))
         (error 'transport-error :message "Invalid Luna daemon response"))
-      (when (= 500 (response-status response))
-        (error 'daemon-error :status 500 :message (response-message response)))
+      (when (or (= 500 (response-status response))
+                (and *operation-path* (<= 500 (response-status response) 599)))
+        (error 'daemon-error :status (response-status response) :message (response-message response)))
       response)))
 
 (defun api (client method path &key body query (timeout 20))
