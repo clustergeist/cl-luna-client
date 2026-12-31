@@ -97,19 +97,19 @@ def inventory(home, port, password, env, requests, cert):
     script = ROOT.parent / 'cl-credentials/luna/daemon-test.lisp'
     tools = {k: os.environ[k] for k in ('CL_CREDENTIALS_AGE', 'CL_CREDENTIALS_KEYGEN') if k in os.environ}
     args = [str(port), cert]
-    if '--clusterctl' in sys.argv[1:]:
-        args.append('--clusterctl')
+    if '--clustergeist' in sys.argv[1:]:
+        args.append('--clustergeist')
     result = subprocess.run(['sbcl', '--script', script, *args], input=password + '\n',
                             capture_output=True, text=True, env={**env, **tools}, cwd=home, timeout=90)
     expected = [('POST', '/token', 201), ('GET', '/config/node', 200)] * 2
     expected += [('POST', '/token', 201), ('GET', '/config/group', 200)]
-    if '--clusterctl' in sys.argv[1:]:
+    if '--clustergeist' in sys.argv[1:]:
         expected += [('POST', '/token', 201), ('GET', '/config/node', 200)] * 2
     if result.returncode or requests != expected or any((home / '.luna').iterdir()):
         raise RuntimeError(f'Named inventory failed: exit {result.returncode}, trace {requests}')
     print('PASS named Luna inventory: standalone, one-shot and delegated', flush=True)
-    if '--clusterctl' in sys.argv[1:]:
-        print('PASS clusterctl Luna CA: foreground and installed registrations', flush=True)
+    if '--clustergeist' in sys.argv[1:]:
+        print('PASS clustergeist Luna CA: foreground and installed registrations', flush=True)
 
 
 def native_login(home, endpoint, cert, password, env, requests):
@@ -208,7 +208,7 @@ def main():
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
                         '-subj', '/CN=fixture.invalid', '-addext', f'subjectAltName=IP:{HOST}',
                         '-out', cert, '-keyout', key], check=True, capture_output=True)
-        if '--clusterctl' in sys.argv[1:]:
+        if '--clustergeist' in sys.argv[1:]:
             subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
                             '-subj', '/CN=unrelated', '-out', root / 'other.crt', '-keyout', os.devnull],
                            check=True, capture_output=True)

@@ -51,9 +51,9 @@ check-daemon: build/luna
 check-inventory: build/luna
 	build/daemon-venv/bin/python -B tools/local_daemon.py --inventory
 
-.PHONY: check-clusterctl
-check-clusterctl: build/luna
-	build/daemon-venv/bin/python -B tools/local_daemon.py --inventory --clusterctl
+.PHONY: check-clustergeist
+check-clustergeist: build/luna
+	build/daemon-venv/bin/python -B tools/local_daemon.py --inventory --clustergeist
 
 install: build/luna
 	install -Dm755 $< $(DESTDIR)$(PREFIX)/bin/luna
