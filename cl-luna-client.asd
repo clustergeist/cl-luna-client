@@ -22,8 +22,11 @@
 
 (asdf:defsystem "cl-luna-client/broker-adapter-tests"
   :depends-on ("cl-luna-client/broker-adapter" "clustergeist-broker")
-  :components ((:file "tests/broker-adapter"))
-  :perform (asdf:test-op (op component) (uiop:symbol-call :luna :test-broker-adapter)))
+  :serial t
+  :components ((:file "tests/broker-definition") (:file "tests/broker-adapter"))
+  :perform (asdf:test-op (op component)
+             (uiop:symbol-call :luna :test-broker-definition)
+             (uiop:symbol-call :luna :test-broker-adapter)))
 
 (asdf:defsystem "cl-luna-client/cli"
   :depends-on ("cl-luna-client")

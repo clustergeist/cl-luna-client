@@ -1,0 +1,44 @@
+{
+  "version": 3,
+  "label": "luna",
+  "credential": {
+    "kind": "password-login",
+    "expiry": "jwt",
+    "path": "/token",
+    "usernameField": "username",
+    "passwordField": "password",
+    "tokenField": "token"
+  },
+  "inject": [
+    {"header": "x-access-tokens", "value": "{secret}"}
+  ],
+  "response": {
+    "dropHeaders": ["Set-Cookie"],
+    "issuedTokens": [["token"]],
+    "redactJson": [
+      ["documents", null, "password_digest"],
+      ["config", "bmcsetup", null, "password"],
+      ["config", "redfishsetup", null, "accounts", null, "password"],
+      ["config", "profiles", null, "files", null, "content"],
+      ["profile", null, "files", null, "content"],
+      ["config", "secrets", "node", null, null, "content"],
+      ["config", "secrets", "group", null, null, "content"],
+      ["config", "secrets", "cluster", null, "content"],
+      ["config", "switch", null, "read"],
+      ["config", "switch", null, "rw"],
+      ["config", "switch", null, "ztpconfig"],
+      ["journal", null, "payload"],
+      ["table", "data", "bmcsetup", null, "password"],
+      ["table", "data", "redfishaccount", null, "password"],
+      ["table", "data", "user", null, "password"],
+      ["table", "data", "nodesecrets", null, "content"],
+      ["table", "data", "groupsecrets", null, "content"],
+      ["table", "data", "clustersecrets", null, "content"],
+      ["table", "data", "profilefile", null, "content"],
+      ["table", "data", "switch", null, "read"],
+      ["table", "data", "switch", null, "rw"],
+      ["table", "data", "switch", null, "ztpconfig"],
+      ["table", "data", "journal", null, "payload"]
+    ]
+  }
+}

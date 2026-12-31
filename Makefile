@@ -45,7 +45,7 @@ check-host:
 # Keep legacy ASDF aliases outside the plugin source registry.
 standalone:
 	mkdir -p build
-	tar -cf build/cl-luna-client.tar cl-luna-client.asd Makefile README.org LICENSE.txt src/*.lisp data/*.json completions/luna \
+	tar -cf build/cl-luna-client.tar cl-luna-client.asd Makefile README.org LICENSE.txt src/*.lisp data/*.json broker/*.json completions/luna \
 	  $(filter-out tests/lode-host.lisp,$(wildcard tests/*.lisp)) tools/export_grammar.py tools/local_daemon.py tools/oracle.py \
 	  --transform='s,^tools/standalone.asd.in$$,luna.asd,' tools/standalone.asd.in
 

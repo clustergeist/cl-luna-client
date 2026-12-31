@@ -232,20 +232,7 @@ For native mode, replace the example absolute directory or omit ~:directory~ for
 
 Luna's local ~access login~ and ~access logout~ commands are unavailable in broker mode. Manage the broker session through the broker. Luna operation policies are enforced by the client, not by the broker: any process with socket access can issue other requests to the configured origin. Remote authorization depends on the upstream account. For read-only access, use a read-only upstream account or an independently enforced restriction. Broker-filtered results are partial. A filtered document cannot be used as the source for an editor replacement.
 
-A broker password-login definition matching Luna's source has this shape. Review the response policy for your deployment before enrollment. It requires a Luna daemon that returns a fresh JWT with an expiry claim in ~token~; compatibility with a particular daemon must be verified.
-
-#+begin_src json
-{
-  "version": 3,
-  "label": "Luna",
-  "credential": {
-    "kind": "password-login", "expiry": "jwt", "path": "/token",
-    "usernameField": "username", "passwordField": "password", "tokenField": "token"
-  },
-  "inject": [{"header": "x-access-tokens", "value": "{secret}"}],
-  "response": {"issuedTokens": [["token"]]}
-}
-#+end_src
+Enroll using the shipped [[file:broker/luna-v3.json][Luna broker definition]]. It requires a daemon that returns a fresh JWT with an expiry claim in ~token~. Verify compatibility with your daemon before enrollment. At the JSON paths in the definition, the response rules mask issued tokens, document password digests, BMC and Redfish passwords, profile file and secret contents, switch community strings and configurations, journal payloads, and corresponding raw table fields. They also remove ~Set-Cookie~. The rules are not recursive and do not cover arbitrary response fields, downloaded files, generated boot scripts, or every possible secret. Review and adapt the definition for your deployment and upstream version before enrollment.
 
 The broker adapter uses a 120-second socket deadline and the broker's 30-second upstream exchange limit, subject to shorter enclosing deadlines. Luna's per-request timeout does not configure these limits. The Lode operation budget prevents starting another request after expiry but does not interrupt a running broker call. A transport failure can leave the upstream outcome uncertain, including for GET requests that change state; inspect the target before retrying.
 
